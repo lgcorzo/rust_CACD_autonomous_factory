@@ -80,7 +80,7 @@ graph TB
         
         subgraph "workflows/"
             WMOD["mod.rs: Workflow Registry"]
-            AM["autonomous_mission.rs: 6-Phase DAG"]
+            AM["autonomous_mission.rs: 5 durable Hatchet steps after Kafka ingestion (6 stages end to end)"]
             CB["circuit_breaker.rs: Aethelgard"]
             DT["develop_task.rs: TDD Execution"]
             PR["pipeline_remediation.rs: CI Fix"]
@@ -248,7 +248,7 @@ graph TB
 
 ## 2. DAG Phase-to-Agent Mapping
 
-The 6-phase Hatchet DAG maps each phase to its responsible agent:
+The 5 durable Hatchet steps after Kafka ingestion (6 stages end to end) maps each phase to its responsible agent:
 
 | Phase | Agent | Input | Output | HITL Gate |
 |:---|:---|:---|:---|:---|

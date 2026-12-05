@@ -208,7 +208,7 @@ graph LR
 
     subgraph "BC2: Mission Orchestration"
         Poller["PollerDaemonService"]
-        DAG["Hatchet 6-Phase DAG"]
+        DAG["Hatchet 5 durable Hatchet steps after Kafka ingestion (6 stages end to end)"]
         CB["Aethelgard Circuit Breaker"]
         SDD["Spec-Kit SDD Pipeline"]
     end

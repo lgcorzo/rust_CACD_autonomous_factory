@@ -26,7 +26,7 @@ Welcome to the official documentation for the **Dark Gravity Autonomous Agent Fa
 | :--- | :--- | :--- |
 | [**Business Understanding**](architecture/business_context.md) | The "Why" and "What" | ROI, KPIs, Workforce, Mission Lifecycle. |
 | [**Architecture**](architecture/strategic_design.md) | Technical Blueprint | DDD Layers, ADRs, Bounded Contexts, Zero Trust. |
-| [**Execution Flows**](architecture/runtime_sequences.md) | How it Works | 6-Phase DAG, Agent Orchestration, Mission Lifecycle. |
+| [**Execution Flows**](architecture/runtime_sequences.md) | How it Works | 5 durable Hatchet steps after Kafka ingestion (6 stages end to end), Agent Orchestration, Mission Lifecycle. |
 | [**Agent Specifications**](architecture/agent_specifications.md) | Specialized Workers | **Rustant** (Planner), **ZeroClaw** (Executor), **DevOps**, **Documentation**. |
 | [**Testing Strategy**](security/verification_triad.md) | Quality Assurance | Logical, Architectural, Security Validation. |
 | [**Integrations**](architecture/infrastructure_adapters.md) | External Connectivity | **Kafka**, **R2R GraphRAG**, **OpenZiti**, **Jira**, **S3**, **Sentry**. |
