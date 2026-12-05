@@ -17,13 +17,13 @@ impl AuditorAgent {
 
     /// Queries Hatchet API for recent failed mission DAGs.
     pub async fn analyze_dag_logs(&self, mission_id: &str) -> anyhow::Result<Vec<Value>> {
-        tracing::info!(
-            "[AuditorAgent:{}] Fetching failed DAG logs via Hatchet API",
-            mission_id
-        );
-
         let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
             .map_err(|e| anyhow::anyhow!(e))?;
+
+        tracing::info!(
+            mission_id = %mission_id,
+            "Fetching failed DAG logs via Hatchet API"
+        );
 
         let client = reqwest::Client::new();
         let hatchet_url = std::env::var("HATCHET_API_URL")
@@ -78,9 +78,12 @@ impl AuditorAgent {
         mission_id: &str,
         failures: &[Value],
     ) -> anyhow::Result<Value> {
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
+
         tracing::info!(
-            "[AuditorAgent:{}] Auditing mission failures using LiteLLM",
-            mission_id
+            mission_id = %mission_id,
+            "Auditing mission failures using LiteLLM"
         );
 
         let failures_json = serde_json::to_string(failures)?;
@@ -174,9 +177,12 @@ impl AuditorAgent {
         targets: &[factory_core::Targets],
         recommendations: &[Value],
     ) -> anyhow::Result<String> {
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
+
         tracing::info!(
-            "[AuditorAgent:{}] Evaluating prompts for self-improvement",
-            mission_id
+            mission_id = %mission_id,
+            "Evaluating prompts for self-improvement"
         );
 
         let targets_json = serde_json::to_string(targets)?;

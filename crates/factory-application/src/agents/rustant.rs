@@ -68,11 +68,9 @@ impl RustantAgent {
     }
 
     pub async fn plan_mission(&self, mission_id: &str, goal: &str) -> anyhow::Result<Value> {
-        tracing::info!(
-            "[RustantAgent:{}] Planning mission for goal: {}",
-            mission_id,
-            goal
-        );
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        tracing::info!(mission_id = %mission_id, goal = %goal, "Planning mission");
 
         // 1. Context Pruning (R2R) - Gracefully fallback if R2R service is unreachable or unauthenticated
         let context = match self.r2r_client.search(goal).await {
@@ -343,7 +341,9 @@ impl RustantAgent {
         mission_id: &str,
         mission_results: &str,
     ) -> anyhow::Result<Value> {
-        tracing::info!("[RustantAgent:{}] Reviewing mission results", mission_id);
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
+        tracing::info!(mission_id = %mission_id, "Reviewing mission results");
 
         let result = self
             .mcp_client
@@ -375,6 +375,8 @@ impl RustantAgent {
         diff_history: &mut Vec<String>,
         resolution_attempt: u32,
     ) -> anyhow::Result<SwarmSynthesisOutcome> {
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
         let mut report = AstSynthesizer::synthesize_branches(
             repo_root,
             mission_id,
