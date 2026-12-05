@@ -2,8 +2,8 @@
 iso_doc_type: "Description"
 iso_viewpoint: "SequenceView"
 type: "architecture"
-title: "Experiment Lifecycle — 6-Phase Hatchet DAG"
-description: "ISO 42010 SequenceView / ISO 15289 Description documentation for Experiment Lifecycle — 6-Phase Hatchet DAG."
+title: "Experiment Lifecycle — 5 durable Hatchet steps after Kafka ingestion (6 stages end to end)"
+description: "ISO 42010 SequenceView / ISO 15289 Description documentation for Experiment Lifecycle — 5 durable Hatchet steps after Kafka ingestion (6 stages end to end)."
 tags: ['iso42010', 'okf', 'sequence_view', 'dag']
 timestamp: "2026-10-01T14:00:00Z"
 generated: "agent:okf-professional-documenter"
@@ -12,7 +12,7 @@ verified: "false"
 last_verified_commit: "fbdc5848"
 ---
 
-# Experiment Lifecycle — 6-Phase Hatchet DAG
+# Experiment Lifecycle — 5 durable Hatchet steps after Kafka ingestion (6 stages end to end)
 
 > **Purpose**: Phase-by-phase breakdown of the autonomous mission lifecycle with responsible agents, I/O artifacts, and transitions.
 

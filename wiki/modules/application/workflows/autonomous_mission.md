@@ -2,9 +2,9 @@
 iso_doc_type: "Specification"
 iso_viewpoint: "ComponentView"
 type: "module"
-title: "factory-application::workflows::autonomous_mission — 6-Phase Hatchet DAG"
+title: "factory-application::workflows::autonomous_mission — 5 durable Hatchet steps after Kafka ingestion (6 stages end to end)"
 source_path: "crates/factory-application/src/workflows/autonomous_mission.rs"
-description: "ISO 42010 ComponentView / ISO 15289 Specification documentation for factory-application::workflows::autonomous_mission — 6-Phase Hatchet DAG."
+description: "ISO 42010 ComponentView / ISO 15289 Specification documentation for factory-application::workflows::autonomous_mission — 5 durable Hatchet steps after Kafka ingestion (6 stages end to end)."
 tags: ['iso42010', 'okf', 'component_view', 'rust', 'ast']
 timestamp: "2026-10-01T14:00:00Z"
 generated: "agent:okf-professional-documenter"
@@ -13,14 +13,14 @@ verified: "false"
 last_verified_commit: "fbdc5848"
 ---
 
-# factory-application::workflows::autonomous_mission — 6-Phase Hatchet DAG
+# factory-application::workflows::autonomous_mission — 5 durable Hatchet steps after Kafka ingestion (6 stages end to end)
 
 > **Source**: `crates/factory-application/src/workflows/autonomous_mission.rs`
 > **Layer**: Application
 
 ---
 
-## 6-Phase DAG Sequence Diagram
+## 5 durable Hatchet steps after Kafka ingestion (6 stages end to end) Sequence Diagram
 
 ```mermaid
 sequenceDiagram

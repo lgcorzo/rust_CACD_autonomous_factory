@@ -114,7 +114,7 @@ last_verified_commit: "fbdc5848"
 | Term | Definition |
 |:---|:---|
 | **MCP** | Model Context Protocol — JSON-RPC protocol for AI tool integration; the factory exposes tools via `factory-mcp-server` |
-| **Mission** | A complete unit of autonomous work: an issue or PR event that triggers a 6-phase DAG execution |
+| **Mission** | A complete unit of autonomous work: an issue or PR event that triggers a 5 durable Hatchet steps after Kafka ingestion (6 stages end to end) execution |
 | **MissionStatus** | Enum: `Pending`, `Running`, `Completed`, `Failed` |
 
 ## N

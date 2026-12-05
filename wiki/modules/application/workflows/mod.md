@@ -24,7 +24,7 @@ last_verified_commit: "fbdc5848"
 
 ```mermaid
 graph TB
-    AM["autonomous_mission.rs<br/>6-Phase Hatchet DAG"] --> DT["develop_task.rs<br/>TDD Execution"]
+    AM["autonomous_mission.rs<br/>5 durable Hatchet steps after Kafka ingestion (6 stages end to end)"] --> DT["develop_task.rs<br/>TDD Execution"]
     AM --> PR["pipeline_remediation.rs<br/>CI Fix"]
     AM --> CC["comment_control.rs<br/>PR Directives"]
     AM --> CB["circuit_breaker.rs<br/>Aethelgard"]

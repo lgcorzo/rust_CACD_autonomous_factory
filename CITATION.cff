@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "Dark Gravity: CA/CD Autonomous Agent Factory"
+authors:
+  - family-names: "Corzo"
+    given-names: "Luis Galo"
+version: "0.3.4"
+date-released: "2026-11-25"
+url: "https://github.com/lgcorzo/rust_CACD_autonomous_factory"
+license: "Apache-2.0"
