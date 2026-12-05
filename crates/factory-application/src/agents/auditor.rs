@@ -50,25 +50,16 @@ impl AuditorAgent {
                     }
                 }
 
-                if errors.is_empty() {
-                    // Fallback mock if nothing found to pass tests
-                    errors.push(json!({
-                        "step": "validate_mission",
-                        "error": "Test 'test_verify_osr_calculation' failed. Expected 0.0, got 0.05",
-                        "timestamp": chrono::Utc::now().to_rfc3339()
-                    }));
-                }
-
                 Ok(errors)
             }
-            _ => {
-                // Fallback for tests or when Hatchet is unreachable
-                Ok(vec![json!({
-                    "step": "validate_mission",
-                    "error": "Test 'test_verify_osr_calculation' failed. Expected 0.0, got 0.05",
-                    "timestamp": chrono::Utc::now().to_rfc3339()
-                })])
-            }
+            Ok(response) => Err(anyhow::anyhow!(
+                "FAILED: Hatchet API returned HTTP {}",
+                response.status()
+            )),
+            Err(err) => Err(anyhow::anyhow!(
+                "UNAVAILABLE: Hatchet API request failed: {}",
+                err
+            )),
         }
     }
 
@@ -139,32 +130,21 @@ impl AuditorAgent {
             .messages([system_msg.into(), user_msg.into()])
             .build()?;
 
-        let response = match client.chat().create(request).await {
-            Ok(resp) => resp,
-            Err(_) => {
-                // Return a mock for testing if LLM is down
-                return Ok(json!([
-                    {
-                        "type": "prompt_adjustment",
-                        "target_agent": "doc_agent",
-                        "recommendation": "Instruct the agent to use Levenshtein distance for OSR calculation."
-                    },
-                    {
-                        "type": "tool_modification",
-                        "target_tool": "run_tests",
-                        "recommendation": "Ensure the test runner captures stdout for better diagnostics."
-                    }
-                ]));
-            }
-        };
+        let response = client
+            .chat()
+            .create(request)
+            .await
+            .map_err(|err| anyhow::anyhow!("UNAVAILABLE: LiteLLM API request failed: {}", err))?;
 
         let content = response
             .choices
             .first()
             .and_then(|c| c.message.content.clone())
-            .unwrap_or_else(|| "[]".to_string());
+            .filter(|c| !c.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("FAILED: LiteLLM returned empty content"))?;
 
-        let recommendations: Value = serde_json::from_str(&content).unwrap_or_else(|_| json!([]));
+        let recommendations: Value = serde_json::from_str(&content)
+            .map_err(|err| anyhow::anyhow!("FAILED: LiteLLM returned malformed JSON: {}", err))?;
 
         Ok(recommendations)
     }
@@ -216,19 +196,18 @@ impl AuditorAgent {
             .messages([system_msg.into(), user_msg.into()])
             .build()?;
 
-        let response = match client.chat().create(request).await {
-            Ok(resp) => resp,
-            Err(_) => {
-                // Fallback mock
-                return Ok("You are an expert developer. Pay strict attention to variable naming and OSR calculations. Always use Levenshtein distance.".to_string());
-            }
-        };
+        let response = client
+            .chat()
+            .create(request)
+            .await
+            .map_err(|err| anyhow::anyhow!("UNAVAILABLE: LiteLLM API request failed: {}", err))?;
 
         let optimized_prompt = response
             .choices
             .first()
             .and_then(|c| c.message.content.clone())
-            .unwrap_or_else(|| "You are a factory agent.".to_string());
+            .filter(|c| !c.trim().is_empty())
+            .ok_or_else(|| anyhow::anyhow!("FAILED: LiteLLM returned empty prompt"))?;
 
         Ok(optimized_prompt)
     }
@@ -250,19 +229,97 @@ impl Agent for AuditorAgent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
-    async fn test_auditor_agent() {
+    async fn rejects_invalid_mission_id_before_http_calls() {
         let agent = AuditorAgent::new();
+        for bad_id in [
+            "",
+            "mission\n123",
+            "mission\r123",
+            "mission\x1b[31m",
+            "../etc/passwd",
+            "[click](https://evil.example)",
+            "<script>alert(1)</script>",
+        ] {
+            assert!(agent.analyze_dag_logs(bad_id).await.is_err());
+            assert!(agent.audit_mission(bad_id, &[]).await.is_err());
+            assert!(agent.evaluate_prompts(bad_id, &[], &[]).await.is_err());
+        }
+    }
 
+    #[tokio::test]
+    async fn analyze_dag_logs_returns_real_failures_and_explicit_errors() {
+        let _guard = ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/api/v1/workflows/test-mission/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "rows": [
+                    { "status": "FAILED", "failedStep": "compile", "errorMessage": "missing trait", "finishedAt": "2026-12-05T00:00:00Z" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        unsafe { std::env::set_var("HATCHET_API_URL", server.uri()) };
+        let agent = AuditorAgent::new();
         let logs = agent.analyze_dag_logs("test-mission").await.unwrap();
         assert_eq!(logs.len(), 1);
-        assert_eq!(logs[0]["step"], "validate_mission");
+        assert_eq!(logs[0]["step"], "compile");
 
-        let recommendations = agent.audit_mission("test-mission", &logs).await.unwrap();
-        let array = recommendations.as_array().expect("Expected JSON array");
-        assert_eq!(array.len(), 2);
-        assert_eq!(array[0]["type"], "prompt_adjustment");
-        assert_eq!(array[1]["type"], "tool_modification");
+        // 503 returns explicit FAILED error, never synthetic mock
+        let server_err = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/workflows/test-mission/runs"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server_err)
+            .await;
+        unsafe { std::env::set_var("HATCHET_API_URL", server_err.uri()) };
+        let err = agent.analyze_dag_logs("test-mission").await.unwrap_err();
+        assert!(err.to_string().contains("FAILED: Hatchet API returned HTTP 503"));
+    }
+
+    #[tokio::test]
+    async fn audit_mission_and_evaluate_prompts_fail_explicitly_on_unavailable_or_malformed() {
+        let _guard = ENV_LOCK.lock().await;
+        let server = MockServer::start().await;
+
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-4",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "not-valid-json" },
+                    "finish_reason": "stop"
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        unsafe { std::env::set_var("LITELLM_API_BASE", server.uri()) };
+        let agent = AuditorAgent::new();
+        let err = agent
+            .audit_mission("test-mission", &[])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("FAILED: LiteLLM returned malformed JSON"));
+
+        // Unreachable endpoint returns UNAVAILABLE, never synthetic mock
+        unsafe { std::env::set_var("LITELLM_API_BASE", "http://127.0.0.1:1") };
+        let err = agent
+            .evaluate_prompts("test-mission", &[], &[])
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("UNAVAILABLE: LiteLLM API request failed"));
     }
 }
