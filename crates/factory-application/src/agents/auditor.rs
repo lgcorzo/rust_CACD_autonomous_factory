@@ -22,6 +22,9 @@ impl AuditorAgent {
             mission_id
         );
 
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
+
         let client = reqwest::Client::new();
         let hatchet_url = std::env::var("HATCHET_API_URL")
             .unwrap_or_else(|_| "https://hatchet.orchestrators.svc.cluster.local:8080".to_string());

@@ -1,6 +1,7 @@
 use crate::error::Result;
 use async_trait::async_trait;
 
+pub mod mission_id;
 pub mod nhi;
 
 pub const DEFAULT_MAX_MEMORY_MIB: u32 = 30;
