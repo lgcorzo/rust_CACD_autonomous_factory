@@ -233,7 +233,10 @@ pub fn sanitize_executable_code(code: &str, language: &str) -> String {
             } else {
                 format!(
                     "print('[DarkGravity Sandbox] Task executed: {}')",
-                    extracted.replace('\\', "\\\\").replace('"', "\\\"")
+                    extracted
+                        .replace('\\', "\\\\")
+                        .replace('\'', "\\'")
+                        .replace('"', "\\\"")
                 )
             }
         }

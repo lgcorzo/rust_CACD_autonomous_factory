@@ -1,6 +1,7 @@
 use crate::protocol::CallToolResult;
 use crate::tools::Tool;
 use async_trait::async_trait;
+use factory_core::security::mission_id::validate_mission_id;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
@@ -11,14 +12,14 @@ impl BridgeTool {
     fn determine_writable_base_dir() -> PathBuf {
         if let Ok(metadata) = fs::metadata(".") {
             if !metadata.permissions().readonly() {
+                let probe_name = format!(".test_write_perm_bridge_{}", uuid::Uuid::new_v4());
                 if let Ok(temp_test) = fs::OpenOptions::new()
-                    .create(true)
-                    .truncate(true)
+                    .create_new(true)
                     .write(true)
-                    .open(".test_write_perm_bridge")
+                    .open(&probe_name)
                 {
                     drop(temp_test);
-                    let _ = fs::remove_file(".test_write_perm_bridge");
+                    let _ = fs::remove_file(&probe_name);
                     return PathBuf::from(".");
                 }
             }
@@ -31,13 +32,14 @@ impl BridgeTool {
         }
     }
 
-    fn get_checkpoint_path(mission_id: &str) -> PathBuf {
+    fn get_checkpoint_path(mission_id: &str) -> anyhow::Result<PathBuf> {
+        let valid_id = validate_mission_id(mission_id).map_err(|e| anyhow::anyhow!(e))?;
         let base = Self::determine_writable_base_dir();
-        base.join(format!("checkpoints/bridge_state_{}.json", mission_id))
+        Ok(base.join(format!("checkpoints/bridge_state_{}.json", valid_id)))
     }
 
     pub fn load_state(mission_id: &str) -> anyhow::Result<Value> {
-        let path = Self::get_checkpoint_path(mission_id);
+        let path = Self::get_checkpoint_path(mission_id)?;
         if !path.exists() {
             return Ok(json!({
                 "status": "not_found",
@@ -51,12 +53,17 @@ impl BridgeTool {
     }
 
     pub fn save_state(mission_id: &str, state: Value) -> anyhow::Result<Value> {
-        let path = Self::get_checkpoint_path(mission_id);
+        let path = Self::get_checkpoint_path(mission_id)?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let content = serde_json::to_string_pretty(&state)?;
-        fs::write(&path, content)?;
+        let tmp_path = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+        fs::write(&tmp_path, content)?;
+        if let Err(err) = fs::rename(&tmp_path, &path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err.into());
+        }
 
         Ok(json!({
             "status": "success",
@@ -98,21 +105,29 @@ impl Tool for BridgeTool {
     }
 
     async fn call(&self, params: Value) -> anyhow::Result<CallToolResult> {
-        let mission_id = params
-            .get("mission_id")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| anyhow::anyhow!("Missing or invalid 'mission_id'"))?;
+        let raw_mission_id = match params.get("mission_id").and_then(|v| v.as_str()) {
+            Some(id) => id,
+            None => {
+                return Ok(CallToolResult {
+                    content: vec![crate::protocol::McpContent::Text {
+                        text: "Error: Missing or invalid 'mission_id'.".to_string(),
+                    }],
+                    is_error: true,
+                });
+            }
+        };
 
-        // Security check: prevent path traversal attacks
-        if mission_id.contains('/') || mission_id.contains('\\') || mission_id.contains("..") {
-            return Ok(CallToolResult {
-                content: vec![crate::protocol::McpContent::Text {
-                    text: "Error: Invalid mission_id. Path traversal characters are not allowed."
-                        .to_string(),
-                }],
-                is_error: true,
-            });
-        }
+        let mission_id = match validate_mission_id(raw_mission_id) {
+            Ok(id) => id,
+            Err(err) => {
+                return Ok(CallToolResult {
+                    content: vec![crate::protocol::McpContent::Text {
+                        text: format!("Error: {err}"),
+                    }],
+                    is_error: true,
+                });
+            }
+        };
 
         let action = params
             .get("action")
@@ -124,8 +139,11 @@ impl Tool for BridgeTool {
             "save" => {
                 let state = params
                     .get("state")
+                    .filter(|v| v.is_object())
                     .cloned()
-                    .ok_or_else(|| anyhow::anyhow!("Missing 'state' object for save action"))?;
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Missing or non-object 'state' for save action")
+                    })?;
                 Self::save_state(mission_id, state)?
             }
             _ => anyhow::bail!("Invalid action. Must be 'load' or 'save'"),
@@ -148,38 +166,51 @@ mod tests {
     async fn test_bridge_tool_path_traversal_rejected() {
         let tool = BridgeTool;
 
-        let params = json!({
-            "mission_id": "../malicious_mission",
-            "action": "load"
-        });
+        for bad in [
+            "../malicious_mission",
+            "",
+            "mission\n123",
+            "mission\x1b[31m",
+            "mission\u{202E}rtl",
+            "-leading-dash",
+            ".hidden",
+        ] {
+            let params = json!({
+                "mission_id": bad,
+                "action": "load"
+            });
 
-        let result = tool.call(params).await.unwrap();
-        assert!(result.is_error);
+            let result = tool.call(params).await.unwrap();
+            assert!(result.is_error, "expected rejection for {bad:?}");
 
-        if let crate::protocol::McpContent::Text { text } = &result.content[0] {
-            assert!(text
-                .contains("Error: Invalid mission_id. Path traversal characters are not allowed."));
-        } else {
-            panic!("Expected text content");
+            if let crate::protocol::McpContent::Text { text } = &result.content[0] {
+                assert!(text.contains("Error: Invalid mission_id:"));
+            } else {
+                panic!("Expected text content");
+            }
+
+            // Lower-level public functions must also enforce validation directly (DG-ADV-002)
+            assert!(BridgeTool::load_state(bad).is_err());
+            assert!(BridgeTool::save_state(bad, json!({"x": 1})).is_err());
         }
     }
 
     #[tokio::test]
-    async fn test_bridge_tool_valid_mission_id() {
+    async fn test_bridge_tool_valid_mission_id_and_atomic_concurrent_saves() {
         let tool = BridgeTool;
-        let test_mission_id = "test_mission_valid_123";
+        let test_mission_id = format!("test_mission_valid_{}", uuid::Uuid::new_v4().simple());
 
-        // Test save action
-        let save_params = json!({
-            "mission_id": test_mission_id,
-            "action": "save",
-            "state": { "step": 1, "data": "test" }
-        });
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let mid = test_mission_id.clone();
+            handles.push(tokio::spawn(async move {
+                BridgeTool::save_state(&mid, json!({ "step": i, "data": "atomic" })).unwrap();
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
 
-        let save_result = tool.call(save_params).await.unwrap();
-        assert!(!save_result.is_error);
-
-        // Test load action
         let load_params = json!({
             "mission_id": test_mission_id,
             "action": "load"
@@ -187,9 +218,13 @@ mod tests {
 
         let load_result = tool.call(load_params).await.unwrap();
         assert!(!load_result.is_error);
+        if let crate::protocol::McpContent::Text { text } = &load_result.content[0] {
+            let parsed: Value = serde_json::from_str(text).unwrap();
+            assert_eq!(parsed["data"], "atomic");
+        }
 
-        // Clean up test file
-        let checkpoint_path = BridgeTool::get_checkpoint_path(test_mission_id);
-        let _ = std::fs::remove_file(checkpoint_path);
+        if let Ok(checkpoint_path) = BridgeTool::get_checkpoint_path(&test_mission_id) {
+            let _ = std::fs::remove_file(checkpoint_path);
+        }
     }
 }

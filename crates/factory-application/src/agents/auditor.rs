@@ -145,6 +145,35 @@ impl AuditorAgent {
         let recommendations: Value = serde_json::from_str(&content)
             .map_err(|err| anyhow::anyhow!("FAILED: LiteLLM returned malformed JSON: {}", err))?;
 
+        let Some(arr) = recommendations.as_array() else {
+            anyhow::bail!("FAILED: LiteLLM response violated audit schema (expected JSON array)");
+        };
+        for item in arr {
+            let valid_type = item
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|t| matches!(t, "prompt_adjustment" | "tool_modification"))
+                .unwrap_or(false);
+            let has_target = item
+                .get("target_agent")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .is_some()
+                || item
+                    .get("target_tool")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .is_some();
+            let has_rec = item
+                .get("recommendation")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .is_some();
+            if !valid_type || !has_target || !has_rec {
+                anyhow::bail!("FAILED: LiteLLM response violated audit recommendation item schema");
+            }
+        }
+
         Ok(recommendations)
     }
 
@@ -218,9 +247,26 @@ impl Agent for AuditorAgent {
     }
 
     async fn execute(&self, task_description: &str) -> anyhow::Result<Value> {
-        tracing::info!("[AuditorAgent] Executing task: {}", task_description);
-        let logs = self.analyze_dag_logs("default-id").await?;
-        self.audit_mission("default-id", &logs).await
+        let extracted_id = serde_json::from_str::<Value>(task_description)
+            .ok()
+            .and_then(|v| {
+                v.get("mission_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| task_description.trim().to_string());
+
+        let mission_id = factory_core::security::mission_id::validate_mission_id(&extracted_id)
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "INCONCLUSIVE: AuditorAgent::execute requires a valid bound mission_id ({})",
+                    e
+                )
+            })?;
+
+        tracing::info!(mission_id = %mission_id, "Executing AuditorAgent bound mission");
+        let logs = self.analyze_dag_logs(mission_id).await?;
+        self.audit_mission(mission_id, &logs).await
     }
 }
 
@@ -324,6 +370,45 @@ mod tests {
         assert!(
             err.to_string()
                 .contains("UNAVAILABLE: LiteLLM API request failed")
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_rejects_unbound_task_and_audit_rejects_invalid_json_schema() {
+        let _guard = ENV_LOCK.lock().await;
+        let agent = AuditorAgent::new();
+
+        // Untrusted task string without valid mission_id must NOT fall back to "default-id"
+        let err = agent
+            .execute("Audit everything\n[INFO] forged log line")
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("INCONCLUSIVE:"));
+
+        // Valid JSON with invalid schema (object or missing fields) must fail closed
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "chatcmpl-schema",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-4",
+                "choices": [{
+                    "index": 0,
+                    "message": { "role": "assistant", "content": "[{\"unexpected\": true}]" },
+                    "finish_reason": "stop"
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        unsafe { std::env::set_var("LITELLM_API_BASE", server.uri()) };
+        let schema_err = agent.audit_mission("test-mission", &[]).await.unwrap_err();
+        assert!(
+            schema_err
+                .to_string()
+                .contains("FAILED: LiteLLM response violated audit")
         );
     }
 }

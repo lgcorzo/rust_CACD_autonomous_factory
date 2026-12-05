@@ -514,3 +514,35 @@ fn test_ed25519_signed_verifier_attestation_validation() {
     let state: RequirementState = serde_json::from_value(state_json).unwrap();
     assert!(state.verified_by.is_some());
 }
+
+#[test]
+fn test_rejects_file_uri_traversal_and_missing_sha256_digest() {
+    for bad_uri in [
+        "file:///etc/hosts",
+        "file://../../etc/passwd",
+        "file://evidence/../secrets.txt",
+        "file://evidence\\runs\\FR-003.log",
+    ] {
+        let mut rec_json = valid_evidence_json();
+        rec_json["artifacts"][0]["uri"] = json!(bad_uri);
+        let rec: EvidenceRecord = serde_json::from_value(rec_json).unwrap();
+        let err = validate_evidence_record(&rec, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("forbidden"),
+            "Expected path traversal rejection for {bad_uri}, got: {err}"
+        );
+    }
+
+    let mut missing_sha = valid_evidence_json();
+    missing_sha["artifacts"] = json!([{
+        "uri": "file://evidence/runs/FR-003.log",
+        "media_type": "text/plain"
+    }]);
+    let rec_no_sha: EvidenceRecord = serde_json::from_value(missing_sha).unwrap();
+    let err_no_sha = validate_evidence_record(&rec_no_sha, None)
+        .unwrap_err()
+        .to_string();
+    assert!(err_no_sha.contains("must include a sha256 digest"));
+}

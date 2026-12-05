@@ -278,3 +278,61 @@ async fn test_webhook_returns_error_when_mission_dispatch_fails() {
     );
     let _ = verify_github_signature(&secret, "sha256=00", b"");
 }
+
+#[tokio::test]
+async fn test_webhook_ignores_non_actionable_events_and_rejects_invalid_repo() {
+    let secret = generate_ephemeral_secret();
+    let dispatched = Arc::new(AtomicUsize::new(0));
+    let server = Arc::new(
+        McpServer::new()
+            .with_protected_mode(true)
+            .with_webhook_secret(secret.clone())
+            .with_webhook_dispatcher(Arc::new(RecordingMissionDispatcher {
+                dispatched_count: dispatched.clone(),
+                should_fail: false,
+            })),
+    );
+    let app = build_mcp_router(server);
+
+    // 1. Closed issue action must be ignored (not trigger mission)
+    let closed_body = serde_json::to_vec(&json!({
+        "action": "closed",
+        "issue": { "number": 10, "title": "Closed", "html_url": "https://github.com/org/repo/issues/10" },
+        "repository": { "full_name": "org/repo", "html_url": "https://github.com/org/repo" }
+    }))
+    .unwrap();
+    let sig_closed = sign_payload(&secret, &closed_body);
+    let req_closed = Request::builder()
+        .method("POST")
+        .uri("/webhooks/github")
+        .header("x-github-event", "issues")
+        .header("x-github-delivery", "deliv-closed-01")
+        .header("x-hub-signature-256", sig_closed)
+        .body(Body::from(closed_body))
+        .unwrap();
+    let resp_closed = app.clone().oneshot(req_closed).await.unwrap();
+    assert_eq!(resp_closed.status(), StatusCode::OK);
+    let bytes_closed = resp_closed.into_body().collect().await.unwrap().to_bytes();
+    let val_closed: Value = serde_json::from_slice(&bytes_closed).unwrap();
+    assert_eq!(val_closed["status"], "event_ignored");
+
+    // 2. Traversal in repository.full_name must be rejected with 400 Bad Request
+    let bad_repo_body = serde_json::to_vec(&json!({
+        "action": "opened",
+        "issue": { "number": 11, "title": "Bad Repo", "html_url": "https://github.com/org/repo/issues/11" },
+        "repository": { "full_name": "../evil/repo", "html_url": "https://github.com/org/repo" }
+    }))
+    .unwrap();
+    let sig_bad_repo = sign_payload(&secret, &bad_repo_body);
+    let req_bad_repo = Request::builder()
+        .method("POST")
+        .uri("/webhooks/github")
+        .header("x-github-event", "issues")
+        .header("x-github-delivery", "deliv-bad-repo-01")
+        .header("x-hub-signature-256", sig_bad_repo)
+        .body(Body::from(bad_repo_body))
+        .unwrap();
+    let resp_bad_repo = app.oneshot(req_bad_repo).await.unwrap();
+    assert_eq!(resp_bad_repo.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(dispatched.load(Ordering::SeqCst), 0);
+}

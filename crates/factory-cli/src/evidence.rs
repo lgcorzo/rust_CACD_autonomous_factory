@@ -402,6 +402,32 @@ pub fn validate_evidence_record(record: &EvidenceRecord, repo_root: Option<&Path
         if artifact.uri.trim().is_empty() {
             bail!("artifact.uri must not be empty");
         }
+        if let Some(rel_path) = artifact.uri.strip_prefix("file://") {
+            if rel_path.trim().is_empty()
+                || rel_path.starts_with('/')
+                || rel_path.starts_with('\\')
+                || rel_path.contains('\\')
+                || Path::new(rel_path).components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                    )
+                })
+            {
+                bail!(
+                    "Invalid file:// artifact.uri '{}': absolute paths and '..' traversal are forbidden",
+                    artifact.uri
+                );
+            }
+            if artifact.sha256.is_none() {
+                bail!(
+                    "file:// evidence artifact '{}' must include a sha256 digest",
+                    artifact.uri
+                );
+            }
+        }
         if let Some(sha) = &artifact.sha256 {
             if !sha256_re.is_match(sha) {
                 bail!("Invalid artifact.sha256 '{}'", sha);

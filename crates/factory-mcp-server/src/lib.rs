@@ -165,9 +165,13 @@ impl McpServer {
     }
 
     pub async fn record_webhook_delivery(&self, delivery_id: &str) -> bool {
+        const MAX_TRACKED_DELIVERIES: usize = 10_000;
         let mut seen = self.seen_webhook_deliveries.write().await;
         if seen.contains(delivery_id) {
             return false;
+        }
+        if seen.len() >= MAX_TRACKED_DELIVERIES {
+            seen.clear();
         }
         seen.insert(delivery_id.to_string());
         true
@@ -213,7 +217,16 @@ impl McpServer {
         let Some(provided) = auth_val.strip_prefix("Bearer ") else {
             return false;
         };
-        provided.trim() == expected
+        let a = provided.trim().as_bytes();
+        let b = expected.as_bytes();
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
     }
 
     fn resolve_owner_id(&self, headers: &HeaderMap) -> String {
