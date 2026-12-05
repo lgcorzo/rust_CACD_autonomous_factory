@@ -227,7 +227,11 @@ impl RustantAgent {
                             .to_string(),
                         is_parallel: false,
                         dependencies: vec!["T002".to_string(), "T003".to_string()],
-                        target_files: vec![format!("evidence/missions/{}.md", mission_id)],
+                        target_files: vec![format!(
+                            "evidence/missions/{}.md",
+                            factory_core::security::mission_id::validate_mission_id(mission_id)
+                                .map_err(|e| anyhow::anyhow!(e))?
+                        )],
                     },
                 ]
             } else {
@@ -262,7 +266,11 @@ impl RustantAgent {
                             .to_string(),
                         is_parallel: false,
                         dependencies: vec!["T002".to_string()],
-                        target_files: vec![format!("evidence/missions/{}.md", mission_id)],
+                        target_files: vec![format!(
+                            "evidence/missions/{}.md",
+                            factory_core::security::mission_id::validate_mission_id(mission_id)
+                                .map_err(|e| anyhow::anyhow!(e))?
+                        )],
                     },
                 ]
             };

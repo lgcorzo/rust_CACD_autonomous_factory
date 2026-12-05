@@ -16,9 +16,7 @@ impl UpdateMissionStatusTool {
     }
 }
 
-fn sanitize_markdown_table_field(s: &str) -> String {
-    s.replace('\r', "").replace('\n', " ").replace('|', "\\|")
-}
+use factory_core::security::mission_id::{sanitize_markdown_table_field, validate_mission_id};
 
 #[async_trait]
 impl Tool for UpdateMissionStatusTool {
@@ -46,18 +44,29 @@ impl Tool for UpdateMissionStatusTool {
     }
 
     async fn call(&self, params: Value) -> anyhow::Result<CallToolResult> {
-        let mission_id = params["mission_id"].as_str().unwrap_or("unknown");
+        let raw_mission_id = match params.get("mission_id").and_then(|v| v.as_str()) {
+            Some(id) => id,
+            None => {
+                return Ok(CallToolResult {
+                    content: vec![McpContent::Text {
+                        text: "Error: Missing required parameter 'mission_id'.".to_string(),
+                    }],
+                    is_error: true,
+                });
+            }
+        };
 
-        // Security check: prevent path traversal
-        if mission_id.contains('/') || mission_id.contains('\\') || mission_id.contains("..") {
-            return Ok(CallToolResult {
-                content: vec![McpContent::Text {
-                    text: "Error: Invalid mission_id. Path traversal characters are not allowed."
-                        .to_string(),
-                }],
-                is_error: true,
-            });
-        }
+        let mission_id = match validate_mission_id(raw_mission_id) {
+            Ok(id) => id,
+            Err(err) => {
+                return Ok(CallToolResult {
+                    content: vec![McpContent::Text {
+                        text: format!("Error: {err}"),
+                    }],
+                    is_error: true,
+                });
+            }
+        };
 
         let status = params["status"].as_str().unwrap_or("Unknown");
         let summary = params["summary"].as_str().unwrap_or("");
@@ -182,8 +191,7 @@ mod tests {
         let result = tool.call(params).await.unwrap();
         assert!(result.is_error);
         if let McpContent::Text { text } = &result.content[0] {
-            assert!(text
-                .contains("Error: Invalid mission_id. Path traversal characters are not allowed."));
+            assert!(text.contains("Error: Invalid mission_id:"));
         }
     }
 }
