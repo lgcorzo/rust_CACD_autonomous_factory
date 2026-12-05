@@ -130,11 +130,10 @@ impl AuditorAgent {
             .messages([system_msg.into(), user_msg.into()])
             .build()?;
 
-        let response = client
-            .chat()
-            .create(request)
-            .await
-            .map_err(|err| anyhow::anyhow!("UNAVAILABLE: LiteLLM API request failed: {}", err))?;
+        let response =
+            client.chat().create(request).await.map_err(|err| {
+                anyhow::anyhow!("UNAVAILABLE: LiteLLM API request failed: {}", err)
+            })?;
 
         let content = response
             .choices
@@ -196,11 +195,10 @@ impl AuditorAgent {
             .messages([system_msg.into(), user_msg.into()])
             .build()?;
 
-        let response = client
-            .chat()
-            .create(request)
-            .await
-            .map_err(|err| anyhow::anyhow!("UNAVAILABLE: LiteLLM API request failed: {}", err))?;
+        let response =
+            client.chat().create(request).await.map_err(|err| {
+                anyhow::anyhow!("UNAVAILABLE: LiteLLM API request failed: {}", err)
+            })?;
 
         let optimized_prompt = response
             .choices
@@ -282,7 +280,10 @@ mod tests {
             .await;
         unsafe { std::env::set_var("HATCHET_API_URL", server_err.uri()) };
         let err = agent.analyze_dag_logs("test-mission").await.unwrap_err();
-        assert!(err.to_string().contains("FAILED: Hatchet API returned HTTP 503"));
+        assert!(
+            err.to_string()
+                .contains("FAILED: Hatchet API returned HTTP 503")
+        );
     }
 
     #[tokio::test]
@@ -308,11 +309,11 @@ mod tests {
 
         unsafe { std::env::set_var("LITELLM_API_BASE", server.uri()) };
         let agent = AuditorAgent::new();
-        let err = agent
-            .audit_mission("test-mission", &[])
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("FAILED: LiteLLM returned malformed JSON"));
+        let err = agent.audit_mission("test-mission", &[]).await.unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("FAILED: LiteLLM returned malformed JSON")
+        );
 
         // Unreachable endpoint returns UNAVAILABLE, never synthetic mock
         unsafe { std::env::set_var("LITELLM_API_BASE", "http://127.0.0.1:1") };
@@ -320,6 +321,9 @@ mod tests {
             .evaluate_prompts("test-mission", &[], &[])
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("UNAVAILABLE: LiteLLM API request failed"));
+        assert!(
+            err.to_string()
+                .contains("UNAVAILABLE: LiteLLM API request failed")
+        );
     }
 }
