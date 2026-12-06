@@ -58,8 +58,42 @@ jobs:
           fi
         shell: bash
 
-  job-sync-wiki-to-repo:
+  ingest-wiki-changes:
     if: github.event_name == 'gollum'
+    runs-on: [ubuntu-latest]
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout Repo (read-only)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Verify wiki directory exists
+        run: |
+          if [ ! -d "wiki" ]; then
+            echo "wiki directory not found. Please sync to wiki first."
+            exit 1
+          fi
+        shell: bash
+      - name: Clone public wiki and validate reverse sync
+        run: |
+          git clone "https://github.com/${{ github.repository }}.wiki.git" wiki_temp
+          mkdir -p wiki_validated
+          cp -r wiki/. wiki_validated/
+          python3 scripts/prepare_wiki_for_github.py --reverse --source wiki_temp --dest wiki_validated
+          rm -rf wiki_temp
+        shell: bash
+      - name: Upload validated wiki artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: validated-wiki-sync
+          path: wiki_validated/
+          if-no-files-found: error
+
+  create-wiki-sync-pr:
+    if: github.event_name == 'gollum'
+    needs: ingest-wiki-changes
     runs-on: [ubuntu-latest]
     environment: production
     permissions:
@@ -72,47 +106,27 @@ jobs:
         with:
           token: ${{ secrets.WIKI_PERSONAL_ACCESS_TOKEN }}
           ref: ${{ github.event.repository.default_branch }}
-      - name: Is this safe to do?
-        id: safe
+      - name: Download validated wiki artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: validated-wiki-sync
+          path: wiki/
+      - name: Commit and push wiki sync branch
+        id: sync
         run: |
-          # Check if wiki folder exists
-          if [ -d "wiki" ]; then
-            echo "Wiki directory found."
-          else
-            echo "wiki directory not found. Please sync to wiki first."
-            exit 1
-          fi
-        shell: bash
-      - name: Sync Wiki to Repo (Manual)
-        run: |
-          # 1. Prepare wiki repository URL
-          WIKI_URL="https://x-access-token:${{ secrets.WIKI_PERSONAL_ACCESS_TOKEN }}@github.com/${{ github.repository }}.wiki.git"
-          
-          # 2. Clone the wiki
-          git clone "$WIKI_URL" wiki_temp
-          
-          # 3. Create a new branch for the changes
           SYNC_BRANCH="wiki-sync-$(date +%s)"
           git checkout -b "$SYNC_BRANCH"
-          
-          # 4. Sync contents from wiki_temp to the local hierarchical wiki/ folder
-          python3 scripts/prepare_wiki_for_github.py --reverse --source wiki_temp --dest wiki
-          
-          # 5. Cleanup wiki_temp and Push the new branch
-          rm -rf wiki_temp
           git config user.name "${{ env.GIT_AUTHOR_NAME }}"
           git config user.email "${{ env.GIT_AUTHOR_EMAIL }}"
           git add wiki/
-          
+
           if [ -n "$(git status --porcelain wiki/)" ]; then
-             git commit -m "chore: sync wiki changes back to repository"
-             git push origin "$SYNC_BRANCH"
-             echo "branch_name=$SYNC_BRANCH" >> $GITHUB_OUTPUT
+            git commit -m "chore: sync wiki changes back to repository"
+            git push origin "$SYNC_BRANCH"
+            echo "branch_name=$SYNC_BRANCH" >> $GITHUB_OUTPUT
           else
-             echo "No changes found."
-             exit 0
+            echo "No changes found."
           fi
-        id: sync
         shell: bash
       - name: Create pull-request
         if: steps.sync.outputs.branch_name != ''
