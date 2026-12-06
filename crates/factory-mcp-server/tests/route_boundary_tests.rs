@@ -82,10 +82,26 @@ async fn test_privileged_routes_reject_unauthenticated_callers_and_cors_only_hea
 
 #[tokio::test]
 async fn test_sse_session_bounds_ownership_disconnect_cleanup_and_expiry() {
+    use factory_mcp_server::McpPrincipal;
     let server = Arc::new(
         McpServer::new()
             .with_protected_mode(true)
-            .with_api_bearer_token("token-owner-a".to_string())
+            .with_principal_token(
+                "token-owner-a".to_string(),
+                McpPrincipal {
+                    principal_id: "principal-a".to_string(),
+                    allowed_tools: None,
+                    expires_at: None,
+                },
+            )
+            .with_principal_token(
+                "token-owner-b".to_string(),
+                McpPrincipal {
+                    principal_id: "principal-b".to_string(),
+                    allowed_tools: None,
+                    expires_at: None,
+                },
+            )
             .with_max_sessions(2)
             .with_session_ttl(Duration::from_millis(120)),
     );
@@ -136,13 +152,13 @@ async fn test_sse_session_bounds_ownership_disconnect_cleanup_and_expiry() {
         "Exceeding bounded SSE session limit must return 429"
     );
 
-    // Different client owner ("client-b") attempting to post to sid1 -> 403 Forbidden
+    // Different principal ("token-owner-b") attempting to post to sid1 even while spoofing x-mcp-client-id="client-a" -> 403 Forbidden
     let req_wrong_owner = Request::builder()
         .method("POST")
         .uri(format!("/mcp?session_id={}", sid1))
         .header("content-type", "application/json")
-        .header("authorization", "Bearer token-owner-a")
-        .header("x-mcp-client-id", "client-b")
+        .header("authorization", "Bearer token-owner-b")
+        .header("x-mcp-client-id", "client-a")
         .body(Body::from(
             serde_json::to_vec(&json!({
                 "jsonrpc": "2.0",

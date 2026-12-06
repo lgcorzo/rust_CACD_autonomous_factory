@@ -514,3 +514,88 @@ fn test_ed25519_signed_verifier_attestation_validation() {
     let state: RequirementState = serde_json::from_value(state_json).unwrap();
     assert!(state.verified_by.is_some());
 }
+
+#[test]
+fn test_rejects_file_uri_traversal_and_missing_sha256_digest() {
+    for bad_uri in [
+        "file:///etc/hosts",
+        "file://../../etc/passwd",
+        "file://evidence/../secrets.txt",
+        "file://evidence\\runs\\FR-003.log",
+        "file://C:/Windows/System32/drivers/etc/hosts",
+        "file://C:\\Windows\\win.ini",
+        "file://%2e%2e%2fsecret.json",
+        "file://evidence//runs//FR-003.log",
+        "file://./evidence/runs/FR-003.log",
+        "file://evidence/\u{FF0E}\u{FF0E}/secret.json",
+    ] {
+        let mut rec_json = valid_evidence_json();
+        rec_json["artifacts"][0]["uri"] = json!(bad_uri);
+        let rec: EvidenceRecord = serde_json::from_value(rec_json).unwrap();
+        let err = validate_evidence_record(&rec, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("forbidden"),
+            "Expected path traversal rejection for {bad_uri}, got: {err}"
+        );
+    }
+
+    let mut missing_sha = valid_evidence_json();
+    missing_sha["artifacts"] = json!([{
+        "uri": "file://evidence/runs/FR-003.log",
+        "media_type": "text/plain"
+    }]);
+    let rec_no_sha: EvidenceRecord = serde_json::from_value(missing_sha).unwrap();
+    let err_no_sha = validate_evidence_record(&rec_no_sha, None)
+        .unwrap_err()
+        .to_string();
+    assert!(err_no_sha.contains("must include a sha256 digest"));
+
+    let tmp_root = std::env::temp_dir().join(format!("ev_f006_{}", uuid::Uuid::new_v4()));
+    let nested_dir = tmp_root.join("evidence").join("nested");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    let nested_file = nested_dir.join("run.log");
+    let content = b"verified-log-bytes";
+    std::fs::write(&nested_file, content).unwrap();
+    let sha_hex = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(content))
+    };
+
+    let mut nested_ok = valid_evidence_json();
+    nested_ok["artifacts"] = json!([{
+        "uri": "file://evidence/nested/run.log",
+        "sha256": sha_hex,
+        "media_type": "text/plain"
+    }]);
+    let rec_nested_ok: EvidenceRecord = serde_json::from_value(nested_ok).unwrap();
+    validate_evidence_record(&rec_nested_ok, Some(&tmp_root))
+        .expect("Valid nested file inside permitted root must pass");
+
+    #[cfg(unix)]
+    {
+        let outside_file =
+            std::env::temp_dir().join(format!("ev_outside_{}.log", uuid::Uuid::new_v4()));
+        std::fs::write(&outside_file, content).unwrap();
+        let symlink_path = nested_dir.join("escape.log");
+        std::os::unix::fs::symlink(&outside_file, &symlink_path).unwrap();
+
+        let mut sym_rec_json = valid_evidence_json();
+        sym_rec_json["artifacts"] = json!([{
+            "uri": "file://evidence/nested/escape.log",
+            "sha256": sha_hex,
+            "media_type": "text/plain"
+        }]);
+        let sym_rec: EvidenceRecord = serde_json::from_value(sym_rec_json).unwrap();
+        let sym_err = validate_evidence_record(&sym_rec, Some(&tmp_root))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            sym_err.contains("Symlink escape forbidden"),
+            "Expected symlink escape rejection, got: {sym_err}"
+        );
+        let _ = std::fs::remove_file(&outside_file);
+    }
+    let _ = std::fs::remove_dir_all(&tmp_root);
+}

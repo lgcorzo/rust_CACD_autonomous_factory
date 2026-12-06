@@ -85,7 +85,7 @@ pub async fn handle_feedback(
     } else {
         tracing::info!(
             "Feedback sentiment '{}' does not require automatic issue generation.",
-            payload.sentiment
+            clean_sentiment
         );
         (StatusCode::OK, "Feedback processed").into_response()
     }

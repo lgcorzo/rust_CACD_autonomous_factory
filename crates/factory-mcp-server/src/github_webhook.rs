@@ -194,12 +194,15 @@ pub async fn handle_github_webhook(
             .into_response();
     }
 
-    let delivery_id = headers
+    let delivery_id: String = headers
         .get("x-github-delivery")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .trim()
-        .to_string();
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect();
 
     if server.is_protected_mode() && delivery_id.is_empty() {
         return (
@@ -253,25 +256,61 @@ pub async fn handle_github_webhook(
         }
     };
 
-    let event_type = headers
+    let event_type: String = headers
         .get("x-github-event")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("unknown");
+        .unwrap_or("unknown")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
 
     tracing::info!(
-        "Received GitHub webhook event '{}' with action '{:?}'",
-        event_type,
-        payload.action
+        event_type = %event_type,
+        action = ?payload.action,
+        "Received GitHub webhook event"
     );
 
-    // Only process issue creation, labeling, or comments
+    // Only process actionable issue creation, labeling, reopening, or newly created comments
     if event_type == "issues" || event_type == "issue_comment" {
         if let Some(issue) = payload.issue {
             let action = payload.action.as_deref().unwrap_or("");
-            let repo = payload
-                .repository
-                .map(|r| r.full_name)
-                .unwrap_or_else(|| "unknown/repo".to_string());
+            let actionable = match event_type.as_str() {
+                "issues" => matches!(action, "opened" | "labeled" | "reopened"),
+                "issue_comment" => action == "created",
+                _ => false,
+            };
+            if !actionable {
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "status": "event_ignored",
+                        "event": event_type,
+                        "action": action
+                    })),
+                )
+                    .into_response();
+            }
+            let repo = match payload.repository {
+                Some(r)
+                    if !r.full_name.is_empty()
+                        && r.full_name.len() <= 200
+                        && r.full_name.matches('/').count() == 1
+                        && !r.full_name.contains("..")
+                        && r.full_name.chars().all(|c| {
+                            c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.')
+                        }) =>
+                {
+                    r.full_name
+                }
+                _ => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({"error": "Missing or invalid repository.full_name in webhook payload"})),
+                    )
+                        .into_response();
+                }
+            };
 
             // Sanitize inputs against path traversal and prompt injection control characters
             let clean_title = issue.title.replace('\r', "").replace('\n', " ");

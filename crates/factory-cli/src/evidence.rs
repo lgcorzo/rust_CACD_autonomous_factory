@@ -402,19 +402,81 @@ pub fn validate_evidence_record(record: &EvidenceRecord, repo_root: Option<&Path
         if artifact.uri.trim().is_empty() {
             bail!("artifact.uri must not be empty");
         }
+        if let Some(rel_path) = artifact.uri.strip_prefix("file://") {
+            let rel_lower = rel_path.to_ascii_lowercase();
+            let has_windows_drive = rel_path.as_bytes().get(1) == Some(&b':');
+            let has_encoded_traversal =
+                rel_lower.contains("%2e") || rel_lower.contains("%2f") || rel_lower.contains("%5c");
+            if rel_path.trim().is_empty()
+                || !rel_path.is_ascii()
+                || has_windows_drive
+                || has_encoded_traversal
+                || rel_path.starts_with('/')
+                || rel_path.starts_with('\\')
+                || rel_path.contains('\\')
+                || rel_path.contains("//")
+                || Path::new(rel_path).components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                            | std::path::Component::CurDir
+                    )
+                })
+            {
+                bail!(
+                    "Invalid file:// artifact.uri '{}': absolute, drive, encoded, non-ASCII, repeated-separator, and '..' paths are forbidden",
+                    artifact.uri
+                );
+            }
+            if artifact.sha256.is_none() {
+                bail!(
+                    "file:// evidence artifact '{}' must include a sha256 digest",
+                    artifact.uri
+                );
+            }
+        }
         if let Some(sha) = &artifact.sha256 {
             if !sha256_re.is_match(sha) {
                 bail!("Invalid artifact.sha256 '{}'", sha);
             }
             if let (Some(root), Some(rel_path)) = (repo_root, artifact.uri.strip_prefix("file://"))
             {
-                let full_path = root.join(rel_path);
-                let bytes = std::fs::read(&full_path).with_context(|| {
+                let canonical_root = std::fs::canonicalize(root).with_context(|| {
                     format!(
-                        "Referenced evidence artifact does not exist: {}",
-                        full_path.display()
+                        "Failed to canonicalize evidence repo_root: {}",
+                        root.display()
                     )
                 })?;
+
+                // Walk every path segment checking symlink_metadata BEFORE reading
+                let mut cur = canonical_root.clone();
+                for comp in Path::new(rel_path).components() {
+                    cur.push(comp);
+                    let meta = std::fs::symlink_metadata(&cur).with_context(|| {
+                        format!(
+                            "Referenced evidence artifact does not exist: {}",
+                            cur.display()
+                        )
+                    })?;
+                    if meta.file_type().is_symlink() {
+                        bail!(
+                            "Symlink escape forbidden in evidence artifact '{}'",
+                            artifact.uri
+                        );
+                    }
+                }
+
+                let canonical_file = std::fs::canonicalize(&cur)?;
+                if !canonical_file.starts_with(&canonical_root) {
+                    bail!(
+                        "Canonicalized evidence artifact '{}' escaped repository root",
+                        artifact.uri
+                    );
+                }
+
+                let bytes = std::fs::read(&canonical_file)?;
                 let actual_sha = hex::encode(Sha256::digest(&bytes));
                 if !actual_sha.eq_ignore_ascii_case(sha) {
                     bail!(

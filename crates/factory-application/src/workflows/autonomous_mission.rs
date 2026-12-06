@@ -1803,7 +1803,14 @@ pub fn create_mission_workflow_with_clients(
                     .and_then(|c| c["text"].as_str())
                 {
                     if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) {
-                        is_approved = parsed["status"] == "approved";
+                        let state_ok = parsed
+                            .get("state")
+                            .and_then(|s| s.as_str())
+                            .map(|s| s == "APPROVED")
+                            .unwrap_or(true);
+                        is_approved = !review_res["is_error"].as_bool().unwrap_or(false)
+                            && parsed["status"] == "approved"
+                            && state_ok;
                     }
                 }
 
@@ -2160,6 +2167,7 @@ mod tests {
                     },
                     html_url: "https://github.com".to_string(),
                     updated_at: None,
+                    author_association: Some("COLLABORATOR".to_string()),
                 })
             });
 

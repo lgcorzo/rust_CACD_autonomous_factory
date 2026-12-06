@@ -169,7 +169,13 @@ def export_wiki_reverse(wiki_temp_dir: str, repo_wiki_dir: str, dry_run: bool = 
             target_rel = reverse_slug_map[slug]
 
         src_file = os.path.join(wiki_temp_dir, filename)
-        dest_file = os.path.join(repo_wiki_dir, target_rel)
+        if os.path.islink(src_file):
+            print(f"Security: skipping symlink in wiki source: {src_file}", file=sys.stderr)
+            continue
+        dest_file = os.path.realpath(os.path.join(repo_wiki_dir, target_rel))
+        repo_wiki_real = os.path.realpath(repo_wiki_dir)
+        if not dest_file.startswith(repo_wiki_real + os.sep):
+            raise ValueError(f"Security: reverse wiki path '{target_rel}' escapes '{repo_wiki_dir}'")
 
         with open(src_file, "r", encoding="utf-8") as fp:
             content = fp.read()

@@ -44,6 +44,8 @@ pub struct GithubComment {
     pub user: GithubUser,
     pub html_url: String,
     pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub author_association: Option<String>,
 }
 
 // ──────────────────────────────────────────────────────────────────────────────

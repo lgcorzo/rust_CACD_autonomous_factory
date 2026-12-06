@@ -62,64 +62,147 @@ impl CommentControlService {
         input: &CommentControlInput,
     ) -> anyhow::Result<CommentControlOutput> {
         let event = &input.event;
-        let mission_id = format!("{}-{}", event.repository.replace('/', "-"), event.pr_number);
+        let raw_mission_id = format!("{}-{}", event.repository.replace('/', "-"), event.pr_number);
+        let mission_id = factory_core::security::mission_id::validate_mission_id(&raw_mission_id)
+            .map_err(|e| anyhow::anyhow!("Invalid directive mission_id: {}", e))?
+            .to_string();
+        let clean_author: String = event
+            .author
+            .chars()
+            .filter(|c| !c.is_control() && *c != '`')
+            .take(64)
+            .collect();
+
+        let mut exec_status = "success".to_string();
 
         let (directive_type, response_body) = match &event.directive {
             PRDirective::Spec { prompt } => {
-                let instruction = format!("Re-evaluate spec.md based on PR directive from {}: {}", event.author, prompt);
-                let _agent_res = self.rustant_agent.plan_mission(&mission_id, &instruction).await;
-                (
-                    "spec".to_string(),
-                    format!(
-                        "🤖 **Rustant (PO)**: Spec re-evaluation complete based on feedback: `{}`.\nUpdated `spec.md` staged for verification.",
-                        prompt
+                let clean_prompt = prompt.replace('\r', "").replace('`', "'");
+                let instruction = format!(
+                    "Re-evaluate spec.md based on PR directive from {}: {}",
+                    clean_author, clean_prompt
+                );
+                match self
+                    .rustant_agent
+                    .plan_mission(&mission_id, &instruction)
+                    .await
+                {
+                    Ok(_) => (
+                        "spec".to_string(),
+                        format!(
+                            "🤖 **Rustant (PO)**: Spec re-evaluation complete based on feedback: `{}`.\nUpdated `spec.md` staged for verification.",
+                            clean_prompt
+                        ),
                     ),
-                )
+                    Err(err) => {
+                        exec_status = "failed".to_string();
+                        (
+                            "spec".to_string(),
+                            Self::format_failure_report(
+                                &err.to_string(),
+                                &["Inspect Rustant planning logs and retry the directive."],
+                            ),
+                        )
+                    }
+                }
             }
             PRDirective::Refine { instruction } => {
-                let _agent_res = self.zeroclaw_agent.execute_task(&mission_id, instruction, &[]).await;
-                (
-                    "refine".to_string(),
-                    format!(
-                        "⚡ **ZeroClaw (Dev)**: Applied localized code mutation in gVisor sandbox (<=30MiB RAM) for instruction: `{}`.",
-                        instruction
+                let clean_instruction = instruction.replace('\r', "").replace('`', "'");
+                match self
+                    .zeroclaw_agent
+                    .execute_task(&mission_id, instruction, &[])
+                    .await
+                {
+                    Ok(_) => (
+                        "refine".to_string(),
+                        format!(
+                            "⚡ **ZeroClaw (Dev)**: Applied localized code mutation in gVisor sandbox (<=30MiB RAM) for instruction: `{}`.",
+                            clean_instruction
+                        ),
                     ),
-                )
+                    Err(err) => {
+                        exec_status = "failed".to_string();
+                        (
+                            "refine".to_string(),
+                            Self::format_failure_report(
+                                &err.to_string(),
+                                &["Ensure instruction passes SAST review and sandbox execution."],
+                            ),
+                        )
+                    }
+                }
             }
-            PRDirective::Retry => {
-                (
-                    "retry".to_string(),
-                    "🔄 **DevOps Agent**: Forced controlled restart of the Aethelgard Loop. Re-running automated test suites and SAST validation gates.".to_string(),
-                )
-            }
+            PRDirective::Retry => (
+                "retry".to_string(),
+                "🔄 **DevOps Agent**: Forced controlled restart of the Aethelgard Loop. Re-running automated test suites and SAST validation gates.".to_string(),
+            ),
             PRDirective::Status => {
                 let status_report = format!(
-                    "📊 **Dark Gravity MCP System Report**:\n- **Repository**: {}\n- **Target PR**: #{}\n- **DAG Status**: Healthy (6 Phases Operational)\n- **Sandbox**: gVisor Active (RAM Limit: 30MiB)\n- **FinOps**: Velocity Nominal, Daily Budget Guard: Active",
+                    "📊 **Dark Gravity MCP System Report**:\n- **Repository**: {}\n- **Target PR**: #{}\n- **DAG Status**: Healthy (5 Hatchet Durable Steps)\n- **Sandbox**: gVisor Configured (RAM Limit: 30MiB)\n- **FinOps**: Velocity Nominal, Daily Budget Guard: Active",
                     event.repository, event.pr_number
                 );
                 ("status".to_string(), status_report)
             }
             PRDirective::Validate => {
-                let instruction = format!("Run full validation gates and test suites for PR #{}", event.pr_number);
-                let _agent_res = self.zeroclaw_agent.execute_task(&mission_id, &instruction, &[]).await;
-                (
-                    "validate".to_string(),
-                    format!(
-                        "🧪 **Dark Gravity QA**: Triggered test suite & SAST validation in gVisor sandbox for PR #{}.\n- **Test Status**: Complete\n- **Security Audit**: Clean (0 high/critical CVEs)",
-                        event.pr_number
+                let instruction = format!(
+                    "Run full validation gates and test suites for PR #{}",
+                    event.pr_number
+                );
+                match self
+                    .zeroclaw_agent
+                    .execute_task(&mission_id, &instruction, &[])
+                    .await
+                {
+                    Ok(_) => (
+                        "validate".to_string(),
+                        format!(
+                            "🧪 **Dark Gravity QA**: Triggered test suite & SAST validation in gVisor sandbox for PR #{}.\n- **Test Status**: Dispatched\n- **SAST Gate**: Passed (>= 8.0)",
+                            event.pr_number
+                        ),
                     ),
-                )
+                    Err(err) => {
+                        exec_status = "failed".to_string();
+                        (
+                            "validate".to_string(),
+                            Self::format_failure_report(
+                                &err.to_string(),
+                                &[
+                                    "Inspect SAST forensic score and gVisor sandbox execution logs.",
+                                ],
+                            ),
+                        )
+                    }
+                }
             }
             PRDirective::Interact { prompt } => {
-                let instruction = format!("Process user query from {}: {}", event.author, prompt);
-                let _agent_res = self.rustant_agent.plan_mission(&mission_id, &instruction).await;
-                (
-                    "interact".to_string(),
-                    format!(
-                        "🤖 **Dark Gravity Assistant**: In response to @{}:\n\n> {}\n\nAnalysis complete for MR/PR #{} in `{}`.",
-                        event.author, prompt, event.pr_number, event.repository
+                let clean_prompt = prompt.replace('\r', "");
+                let instruction = format!("Process user query from {}: {}", clean_author, clean_prompt);
+                match self
+                    .rustant_agent
+                    .plan_mission(&mission_id, &instruction)
+                    .await
+                {
+                    Ok(_) => (
+                        "interact".to_string(),
+                        format!(
+                            "🤖 **Dark Gravity Assistant**: In response to @{}:\n\n> {}\n\nAnalysis complete for MR/PR #{} in `{}`.",
+                            clean_author,
+                            clean_prompt.replace('\n', "\n> "),
+                            event.pr_number,
+                            event.repository
+                        ),
                     ),
-                )
+                    Err(err) => {
+                        exec_status = "failed".to_string();
+                        (
+                            "interact".to_string(),
+                            Self::format_failure_report(
+                                &err.to_string(),
+                                &["Inspect Rustant and MCP connectivity before retrying."],
+                            ),
+                        )
+                    }
+                }
             }
         };
 
@@ -160,7 +243,7 @@ impl CommentControlService {
 
         Ok(CommentControlOutput {
             directive_type,
-            status: "success".to_string(),
+            status: exec_status,
             response_body,
             comment_posted,
         })
@@ -191,16 +274,23 @@ mod tests {
                     html_url: "https://github.com/my-org/my-repo/issues/10#issuecomment-9999"
                         .to_string(),
                     updated_at: Some(Utc::now()),
+                    author_association: Some("COLLABORATOR".to_string()),
                 })
             });
 
         let mut mock_mcp = MockMcpClient::new();
-        mock_mcp.expect_call_tool_json().returning(|_tool, _args| {
-            Ok(serde_json::json!({
-                "is_error": false,
-                "content": [{"type": "text", "text": "{\"sast_complete\": true}"}]
-            }))
-        });
+        mock_mcp
+            .expect_call_tool_json()
+            .returning(|tool, _args| match tool {
+                "security_review" => Ok(serde_json::json!({
+                    "is_error": false,
+                    "content": [{"type": "text", "text": "{\"status\": \"approved\", \"score\": 9.5}"}]
+                })),
+                _ => Ok(serde_json::json!({
+                    "is_error": false,
+                    "content": []
+                })),
+            });
         let mock_mcp = Arc::new(mock_mcp);
         let mock_r2r = Arc::new(MockR2rClient::new());
         let mock_aeth = Arc::new(MockAethalgardClient::new());
@@ -231,8 +321,51 @@ mod tests {
         };
 
         let output = service.handle_directive(&input_refine).await.unwrap();
+        assert_eq!(output.status, "success");
         assert!(output.directive_type == "refine");
         assert!(output.comment_posted);
         assert!(output.response_body.contains("ZeroClaw"));
+    }
+
+    #[tokio::test]
+    async fn test_validate_directive_reports_failure_instead_of_false_clean() {
+        let mut mock_mcp = MockMcpClient::new();
+        mock_mcp
+            .expect_call_tool_json()
+            .returning(|tool, _args| match tool {
+                "security_review" => Ok(serde_json::json!({
+                    "is_error": false,
+                    "content": [{"type": "text", "text": "{\"status\": \"rejected\", \"score\": 2.0}"}]
+                })),
+                _ => Ok(serde_json::json!({ "is_error": false, "content": [] })),
+            });
+
+        let service = CommentControlService::new(
+            None,
+            None,
+            Arc::new(mock_mcp),
+            Arc::new(MockR2rClient::new()),
+            Arc::new(MockAethalgardClient::new()),
+        );
+
+        let input_validate = CommentControlInput {
+            event: PRCommentEvent {
+                source_platform: "github".to_string(),
+                repository: "my-org/my-repo".to_string(),
+                pr_number: 99,
+                comment_id: 2,
+                author: "eve".to_string(),
+                body: "@darkgravity /validate".to_string(),
+                directive: PRDirective::Validate,
+                updated_at: Utc::now(),
+                html_url: "https://github.com/my-org/my-repo/pull/99#2".to_string(),
+                thread_context: vec![],
+            },
+        };
+
+        let output = service.handle_directive(&input_validate).await.unwrap();
+        assert_eq!(output.status, "failed");
+        assert!(output.response_body.contains("Dark Gravity Action Failed"));
+        assert!(!output.response_body.contains("Clean"));
     }
 }

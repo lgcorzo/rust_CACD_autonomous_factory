@@ -67,32 +67,39 @@ impl Tool for InspectKafkaTopicTool {
         let raw_max = params["max_messages"].as_u64().unwrap_or(10);
         let max_messages = raw_max.clamp(1, 50);
 
+        let allow_simulated = env::var("FACTORY_ALLOW_SIMULATED_TELEMETRY")
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+        if !allow_simulated {
+            let result = json!({
+                "status": "unavailable",
+                "provenance": "UNAVAILABLE",
+                "topic": topic,
+                "max_messages_clamped": max_messages,
+                "error": "Live Kafka consumer is not wired in this MCP server instance."
+            });
+            return Ok(CallToolResult {
+                content: vec![McpContent::Text {
+                    text: result.to_string(),
+                }],
+                is_error: true,
+            });
+        }
+
         let brokers = env::var("KAFKA_BROKERS")
             .unwrap_or_else(|_| "my-kafka-cluster.confluent.svc.cluster.local:9092".to_string());
 
-        let mock_thoughts = vec![
-            json!({
-                "agent": "rustant",
-                "mission_id": "func-test-k8s-suite-1786639035",
-                "thought": "Starting planning phase...",
-                "timestamp": chrono::Utc::now().to_rfc3339()
-            }),
-            json!({
-                "agent": "zeroclaw",
-                "mission_id": "func-test-k8s-suite-1786639035",
-                "thought": "Starting coding phase...",
-                "timestamp": chrono::Utc::now().to_rfc3339()
-            }),
-            json!({
-                "agent": "factory",
-                "mission_id": "func-test-k8s-suite-1786639035",
-                "thought": "Review approved. Creating PR...",
-                "timestamp": chrono::Utc::now().to_rfc3339()
-            }),
-        ];
+        let mock_thoughts = vec![json!({
+            "agent": "rustant",
+            "mission_id": "simulated-mission",
+            "thought": "Simulated telemetry entry",
+            "timestamp": chrono::Utc::now().to_rfc3339()
+        })];
 
         let result = json!({
-            "status": "success",
+            "status": "simulated",
+            "provenance": "SIMULATED",
             "kafka_brokers": brokers,
             "topic": topic,
             "max_messages_clamped": max_messages,
@@ -123,7 +130,8 @@ mod tests {
             _ => panic!("Expected text content"),
         };
         let val: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(val["status"], "success");
+        assert_eq!(val["provenance"], "UNAVAILABLE");
+        assert_eq!(val["status"], "unavailable");
         assert_eq!(val["topic"], "agent-thought");
     }
 

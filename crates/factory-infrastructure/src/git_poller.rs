@@ -11,6 +11,8 @@ pub struct GitPlatformPoller {
     cursor_store: Arc<dyn CursorStore>,
     required_issue_labels: Vec<String>,
     bot_username: Option<String>,
+    trusted_authors: Option<Vec<String>>,
+    allowed_associations: Vec<String>,
 }
 
 impl GitPlatformPoller {
@@ -28,6 +30,12 @@ impl GitPlatformPoller {
                 "dark-gravity".to_string(),
             ],
             bot_username: None,
+            trusted_authors: None,
+            allowed_associations: vec![
+                "OWNER".to_string(),
+                "MEMBER".to_string(),
+                "COLLABORATOR".to_string(),
+            ],
         }
     }
 
@@ -39,6 +47,47 @@ impl GitPlatformPoller {
     pub fn with_bot_username(mut self, bot_username: impl Into<String>) -> Self {
         self.bot_username = Some(bot_username.into());
         self
+    }
+
+    pub fn with_trusted_authors(mut self, authors: Vec<String>) -> Self {
+        self.trusted_authors = Some(authors);
+        self
+    }
+
+    fn is_valid_github_repo(repo: &str) -> bool {
+        !repo.is_empty()
+            && repo.len() <= 200
+            && repo.matches('/').count() == 1
+            && !repo.contains("..")
+            && repo
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+    }
+
+    fn is_authorized_github_comment(
+        &self,
+        repo: &str,
+        pr_number: u64,
+        comment: &crate::github::GithubComment,
+    ) -> bool {
+        let assoc_ok = comment
+            .author_association
+            .as_deref()
+            .map(|a| self.allowed_associations.iter().any(|allowed| allowed == a))
+            .unwrap_or(false);
+        if !assoc_ok {
+            return false;
+        }
+        if let Some(allowlist) = &self.trusted_authors {
+            if !allowlist
+                .iter()
+                .any(|u| u.eq_ignore_ascii_case(&comment.user.login))
+            {
+                return false;
+            }
+        }
+        let expected_prefix = format!("https://github.com/{}/pull/{}#", repo, pr_number);
+        comment.html_url.starts_with(&expected_prefix)
     }
 
     /// Polls GitHub repository for new/updated issues with control labels.
@@ -106,6 +155,9 @@ impl GitPlatformPoller {
 
     /// Polls GitHub repository active PRs for directive comments.
     pub async fn poll_github_pr_comments(&self, repo: &str) -> anyhow::Result<Vec<PRCommentEvent>> {
+        if !Self::is_valid_github_repo(repo) {
+            anyhow::bail!("Invalid GitHub repository identifier '{}'", repo);
+        }
         let client = match &self.github_client {
             Some(c) => c,
             None => return Ok(vec![]),
@@ -139,6 +191,16 @@ impl GitPlatformPoller {
                 }
 
                 if let Some(directive) = PRDirective::parse(&comment.body) {
+                    if !self.is_authorized_github_comment(repo, pr.number, comment) {
+                        tracing::warn!(
+                            repo = %repo,
+                            pr_number = pr.number,
+                            author = %comment.user.login,
+                            association = ?comment.author_association,
+                            "Rejected unauthorized or inconsistent GitHub PR directive comment (F003)"
+                        );
+                        continue;
+                    }
                     if let Err(e) = client.add_comment_reaction(repo, comment.id, "eyes").await {
                         tracing::warn!(
                             "Failed to add eyes reaction to GitHub comment {}: {}",
@@ -698,6 +760,7 @@ mod tests {
                         html_url: "https://github.com/my-org/my-repo/pull/10#comment-3001"
                             .to_string(),
                         updated_at: Some(Utc::now()),
+                        author_association: Some("COLLABORATOR".to_string()),
                     },
                     GithubComment {
                         id: 3002,
@@ -708,6 +771,7 @@ mod tests {
                         html_url: "https://github.com/my-org/my-repo/pull/10#comment-3002"
                             .to_string(),
                         updated_at: Some(Utc::now()),
+                        author_association: Some("COLLABORATOR".to_string()),
                     },
                 ])
             });
@@ -1219,5 +1283,112 @@ mod tests {
             is_1001_processed,
             "Non-MR pipeline must be marked as processed"
         );
+    }
+
+    #[tokio::test]
+    async fn f003_rejects_untrusted_author_association_and_mismatched_repo_or_pr_context() {
+        let mut mock_gh = MockGithubClient::new();
+        mock_gh.expect_list_active_pull_requests().returning(|_| {
+            Ok(vec![GithubPullRequest {
+                id: 1,
+                number: 10,
+                title: "PR 10".to_string(),
+                body: None,
+                html_url: "https://github.com/my-org/my-repo/pull/10".to_string(),
+                state: "open".to_string(),
+                updated_at: Some(Utc::now()),
+                head: None,
+            }])
+        });
+
+        mock_gh
+            .expect_list_pull_request_comments()
+            .returning(|_, _, _| {
+                Ok(vec![
+                    // 1. Unknown contributor (NONE)
+                    GithubComment {
+                        id: 1,
+                        body: "@darkgravity /refine pwn".to_string(),
+                        user: GithubUser {
+                            login: "stranger".to_string(),
+                        },
+                        html_url: "https://github.com/my-org/my-repo/pull/10#issuecomment-1"
+                            .to_string(),
+                        updated_at: Some(Utc::now()),
+                        author_association: Some("NONE".to_string()),
+                    },
+                    // 2. Fork contributor (CONTRIBUTOR) not in collaborator/trusted allowlist
+                    GithubComment {
+                        id: 2,
+                        body: "@darkgravity /validate".to_string(),
+                        user: GithubUser {
+                            login: "fork-user".to_string(),
+                        },
+                        html_url: "https://github.com/my-org/my-repo/pull/10#issuecomment-2"
+                            .to_string(),
+                        updated_at: Some(Utc::now()),
+                        author_association: Some("CONTRIBUTOR".to_string()),
+                    },
+                    // 3. Comment from another repository
+                    GithubComment {
+                        id: 3,
+                        body: "@darkgravity /status".to_string(),
+                        user: GithubUser {
+                            login: "trusted-dev".to_string(),
+                        },
+                        html_url: "https://github.com/other-org/other-repo/pull/10#issuecomment-3"
+                            .to_string(),
+                        updated_at: Some(Utc::now()),
+                        author_association: Some("OWNER".to_string()),
+                    },
+                    // 4. Comment associated with a different PR (#99 instead of #10)
+                    GithubComment {
+                        id: 4,
+                        body: "@darkgravity /status".to_string(),
+                        user: GithubUser {
+                            login: "trusted-dev".to_string(),
+                        },
+                        html_url: "https://github.com/my-org/my-repo/pull/99#issuecomment-4"
+                            .to_string(),
+                        updated_at: Some(Utc::now()),
+                        author_association: Some("OWNER".to_string()),
+                    },
+                    // 5. Valid trusted OWNER in matching repo + PR
+                    GithubComment {
+                        id: 5,
+                        body: "@darkgravity /status".to_string(),
+                        user: GithubUser {
+                            login: "trusted-dev".to_string(),
+                        },
+                        html_url: "https://github.com/my-org/my-repo/pull/10#issuecomment-5"
+                            .to_string(),
+                        updated_at: Some(Utc::now()),
+                        author_association: Some("OWNER".to_string()),
+                    },
+                ])
+            });
+
+        mock_gh
+            .expect_add_comment_reaction()
+            .times(1)
+            .returning(|_, _, _| {
+                Ok(GithubReaction {
+                    id: 1,
+                    content: "eyes".to_string(),
+                    user: None,
+                })
+            });
+
+        let cursor_store = Arc::new(InMemoryCursorStore::new());
+        let poller = GitPlatformPoller::new(Some(Arc::new(mock_gh)), None, cursor_store)
+            .with_trusted_authors(vec!["trusted-dev".to_string()]);
+
+        let events = poller
+            .poll_github_pr_comments("my-org/my-repo")
+            .await
+            .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].comment_id, 5);
+        assert_eq!(events[0].author, "trusted-dev");
     }
 }

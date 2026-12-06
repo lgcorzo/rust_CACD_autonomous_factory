@@ -71,11 +71,19 @@ impl<S> Drop for SessionDisconnectGuard<S> {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct McpPrincipal {
+    pub principal_id: String,
+    pub allowed_tools: Option<Vec<String>>,
+    pub expires_at: Option<Instant>,
+}
+
 pub struct McpServer {
     tools: Arc<RwLock<HashMap<String, Box<dyn Tool>>>>,
     sessions: Arc<RwLock<HashMap<String, SessionRecord>>>,
     protected_mode: bool,
     api_bearer_token: Option<String>,
+    principals: HashMap<String, McpPrincipal>,
     webhook_secret: Option<String>,
     max_webhook_payload_bytes: usize,
     seen_webhook_deliveries: Arc<RwLock<HashSet<String>>>,
@@ -105,6 +113,7 @@ impl McpServer {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             protected_mode: is_prod || token.is_some(),
             api_bearer_token: token,
+            principals: HashMap::new(),
             webhook_secret: None,
             max_webhook_payload_bytes: 256 * 1024,
             seen_webhook_deliveries: Arc::new(RwLock::new(HashSet::new())),
@@ -121,6 +130,11 @@ impl McpServer {
 
     pub fn with_api_bearer_token(mut self, token: String) -> Self {
         self.api_bearer_token = Some(token);
+        self
+    }
+
+    pub fn with_principal_token(mut self, token: String, principal: McpPrincipal) -> Self {
+        self.principals.insert(token, principal);
         self
     }
 
@@ -165,9 +179,13 @@ impl McpServer {
     }
 
     pub async fn record_webhook_delivery(&self, delivery_id: &str) -> bool {
+        const MAX_TRACKED_DELIVERIES: usize = 10_000;
         let mut seen = self.seen_webhook_deliveries.write().await;
         if seen.contains(delivery_id) {
             return false;
+        }
+        if seen.len() >= MAX_TRACKED_DELIVERIES {
+            seen.clear();
         }
         seen.insert(delivery_id.to_string());
         true
@@ -197,32 +215,62 @@ impl McpServer {
         sessions.retain(|_, rec| !rec.tx.is_closed() && now.duration_since(rec.last_active) < ttl);
     }
 
-    pub fn verify_caller_authorized(&self, headers: &HeaderMap) -> bool {
+    fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut diff = 0u8;
+        for (&x, &y) in a.iter().zip(b.iter()) {
+            diff |= x ^ y;
+        }
+        diff == 0
+    }
+
+    pub fn authenticate_caller(&self, headers: &HeaderMap) -> Option<McpPrincipal> {
         if !self.protected_mode {
-            return true;
+            return Some(McpPrincipal {
+                principal_id: "unprotected-local".to_string(),
+                allowed_tools: None,
+                expires_at: None,
+            });
         }
-        let Some(expected) = self.api_bearer_token.as_deref() else {
-            return false;
-        };
-        if expected.trim().is_empty() {
-            return false;
+        let auth_val = headers.get("authorization").and_then(|v| v.to_str().ok())?;
+        let provided = auth_val.strip_prefix("Bearer ")?.trim();
+        if provided.is_empty() {
+            return None;
         }
-        let Some(auth_val) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
-            return false;
-        };
-        let Some(provided) = auth_val.strip_prefix("Bearer ") else {
-            return false;
-        };
-        provided.trim() == expected
+        let now = Instant::now();
+        for (tok, principal) in &self.principals {
+            if Self::constant_time_eq(provided.as_bytes(), tok.as_bytes()) {
+                if principal.expires_at.map(|exp| now >= exp).unwrap_or(false) {
+                    return None;
+                }
+                return Some(principal.clone());
+            }
+        }
+        if let Some(expected) = self.api_bearer_token.as_deref() {
+            if !expected.trim().is_empty()
+                && Self::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+            {
+                return Some(McpPrincipal {
+                    principal_id: "authenticated-bearer-caller".to_string(),
+                    allowed_tools: None,
+                    expires_at: None,
+                });
+            }
+        }
+        None
+    }
+
+    pub fn verify_caller_authorized(&self, headers: &HeaderMap) -> bool {
+        self.authenticate_caller(headers).is_some()
     }
 
     fn resolve_owner_id(&self, headers: &HeaderMap) -> String {
-        headers
-            .get("x-mcp-client-id")
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| "default-authenticated-caller".to_string())
+        // F007: Never trust caller-supplied x-mcp-client-id; bind strictly to server-validated principal
+        self.authenticate_caller(headers)
+            .map(|p| p.principal_id)
+            .unwrap_or_else(|| "unauthenticated".to_string())
     }
 
     pub async fn add_tool(&self, tool: Box<dyn Tool>) {
@@ -331,7 +379,7 @@ impl McpServer {
             .await;
         self.add_tool(Box::new(DeepResearchTool::new(kafka_client)))
             .await;
-        self.add_tool(Box::new(BridgeTool)).await;
+        self.add_tool(Box::new(BridgeTool::new())).await;
         self.add_tool(Box::new(tools::ListMinioBucketsTool::new()))
             .await;
         self.add_tool(Box::new(tools::ListMinioObjectsTool::new()))

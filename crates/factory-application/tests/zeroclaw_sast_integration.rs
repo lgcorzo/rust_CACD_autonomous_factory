@@ -98,3 +98,60 @@ async fn test_zeroclaw_allows_execution_on_sast_pass() {
 
     assert!(result.is_ok());
 }
+
+#[tokio::test]
+async fn test_zeroclaw_rejects_unbound_or_mismatched_checkpoint_sast_bypass() {
+    let mut mock_mcp = MockMcpClient::new();
+
+    // Attacker or previous task saved sast_complete=true WITHOUT matching sast_payload_sha256
+    mock_mcp
+        .expect_call_tool_json()
+        .withf(|tool, params| tool == "sync_bridge_state" && params["action"] == "load")
+        .times(1)
+        .returning(|_, _| {
+            Ok(json!({
+                "is_error": false,
+                "content": [{
+                    "text": json!({
+                        "sast_complete": true,
+                        "sast_payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                    }).to_string()
+                }]
+            }))
+        });
+
+    // ZeroClaw MUST NOT skip SAST: security_review MUST be called and block malicious payload
+    mock_mcp
+        .expect_call_tool_json()
+        .withf(|tool, _params| tool == "security_review")
+        .times(1)
+        .returning(|_, _| {
+            Ok(json!({
+                "content": [{
+                    "text": json!({
+                        "status": "rejected",
+                        "score": 1.0,
+                        "findings": ["Malicious payload modified after checkpoint"]
+                    }).to_string()
+                }],
+                "is_error": false
+            }))
+        });
+
+    mock_mcp
+        .expect_call_tool_json()
+        .withf(|tool, _params| tool == "launch_sandbox_pod")
+        .times(0)
+        .returning(|_, _| Ok(json!({})));
+
+    let agent = ZeroClawAgent::new(
+        Arc::new(mock_mcp),
+        Arc::new(factory_infrastructure::MockAethalgardClient::new()),
+    );
+
+    let err = agent
+        .execute_task("mission-123", "eval('pwn')", &[])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Security scan failed"));
+}

@@ -25,9 +25,11 @@ impl DocumentationAgent {
     }
 
     pub async fn run_post_merge_pipeline(&self, mission_id: &str) -> anyhow::Result<Value> {
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
         tracing::info!(
-            "[DocumentationAgent:{}] Starting post-merge documentation pipeline",
-            mission_id
+            mission_id = %mission_id,
+            "Starting post-merge documentation pipeline"
         );
 
         let skills = vec![
@@ -169,6 +171,14 @@ impl DocumentationAgent {
     }
 
     pub fn extract_code_deltas(&self, commit_sha: &str) -> anyhow::Result<String> {
+        if !(7..=64).contains(&commit_sha.len())
+            || !commit_sha.chars().all(|c| c.is_ascii_hexdigit())
+        {
+            anyhow::bail!(
+                "Invalid commit_sha '{}': expected 7-64 hex characters",
+                commit_sha
+            );
+        }
         let output = std::process::Command::new("git")
             .args(["diff", &format!("{}~1..{}", commit_sha, commit_sha)])
             .output()?;
@@ -187,9 +197,11 @@ impl DocumentationAgent {
         &self,
         mission_id: &str,
     ) -> anyhow::Result<factory_core::ComplianceReport> {
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
         tracing::info!(
-            "Generating Hazitek/SPRI & EU AI Act Compliance Report for mission {}",
-            mission_id
+            mission_id = %mission_id,
+            "Generating Hazitek/SPRI & EU AI Act Compliance Report"
         );
 
         let commit_sha = std::process::Command::new("git")
