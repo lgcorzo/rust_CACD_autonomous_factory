@@ -7,12 +7,36 @@ use async_openai::types::chat::{
 };
 use async_openai::Client;
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::env;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SecurityAnalysisState {
+    APPROVED,
+    REJECTED,
+    INCONCLUSIVE,
+    UNAVAILABLE,
+    ERROR,
+}
+
+impl SecurityAnalysisState {
+    pub fn as_status_str(&self) -> &'static str {
+        match self {
+            Self::APPROVED => "approved",
+            Self::REJECTED => "rejected",
+            Self::INCONCLUSIVE => "inconclusive",
+            Self::UNAVAILABLE => "unavailable",
+            Self::ERROR => "error",
+        }
+    }
+}
 
 pub struct SecurityReviewTool {
     client: Client<OpenAIConfig>,
     model: String,
+    request_timeout: Duration,
 }
 
 impl SecurityReviewTool {
@@ -25,18 +49,31 @@ impl SecurityReviewTool {
         let api_base = env::var("LITELLM_API_BASE")
             .unwrap_or_else(|_| "http://litellm.llm-apps.svc.cluster.local:4000".to_string());
         let api_key = env::var("LITELLM_API_KEY").unwrap_or_else(|_| "sk-dummy".to_string());
+        Self::with_endpoint_and_timeout(api_base, api_key, model, Duration::from_secs(15))
+    }
 
+    pub fn with_endpoint_and_timeout(
+        api_base: String,
+        api_key: String,
+        model: String,
+        request_timeout: Duration,
+    ) -> Self {
         let config = OpenAIConfig::new()
             .with_api_base(api_base)
             .with_api_key(api_key);
+        let http_client = reqwest::Client::builder()
+            .timeout(request_timeout)
+            .build()
+            .unwrap_or_default();
 
         Self {
-            client: Client::with_config(config),
+            client: Client::with_config(config).with_http_client(http_client),
             model,
+            request_timeout,
         }
     }
 
-    fn heuristic_scan(diff: &str) -> (f64, Vec<String>) {
+    pub fn heuristic_scan(diff: &str) -> (f64, Vec<String>) {
         let mut findings = Vec::new();
         let mut penalty = 0.0;
 
@@ -49,8 +86,11 @@ impl SecurityReviewTool {
             penalty += 4.0;
         }
         if diff_lower.contains("password =")
+            || diff_lower.contains("password=")
             || diff_lower.contains("secret =")
+            || diff_lower.contains("secret=")
             || diff_lower.contains("api_key =")
+            || diff_lower.contains("api_key=")
         {
             findings.push("Potential hardcoded secret or API key detected".to_string());
             penalty += 3.0;
@@ -62,6 +102,32 @@ impl SecurityReviewTool {
 
         let score = f64::max(10.0 - penalty, 0.0);
         (score, findings)
+    }
+
+    fn build_response(
+        state: SecurityAnalysisState,
+        score: Option<f64>,
+        heuristic_score: f64,
+        evaluation_mode: &'static str,
+        findings: Vec<String>,
+    ) -> CallToolResult {
+        let is_approved = state == SecurityAnalysisState::APPROVED;
+        let payload = json!({
+            "state": state,
+            "status": state.as_status_str(),
+            "approved": is_approved,
+            "score": score,
+            "heuristic_score": heuristic_score,
+            "threshold": 8.0,
+            "evaluation_mode": evaluation_mode,
+            "findings": findings,
+        });
+        CallToolResult {
+            content: vec![McpContent::Text {
+                text: payload.to_string(),
+            }],
+            is_error: !is_approved,
+        }
     }
 }
 
@@ -78,122 +144,492 @@ impl Tool for SecurityReviewTool {
     }
 
     fn description(&self) -> String {
-        "Analyzes code diffs for security vulnerabilities using LLM SAST and enforces a strict 8.0/10.0 score threshold.".to_string()
+        "Analyzes code diffs for security vulnerabilities using mandatory LLM SAST plus deterministic heuristics (fail-closed; heuristic_only never approves).".to_string()
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "diff": { "type": "string" }
-            },
-            "required": ["diff"]
+                "diff": { "type": "string" },
+                "artifacts": { "type": "string" },
+                "mission_id": { "type": "string" }
+            }
         })
     }
 
     async fn call(&self, params: Value) -> anyhow::Result<CallToolResult> {
-        let diff = params["diff"].as_str().unwrap_or("");
-        let (h_score, h_findings) = Self::heuristic_scan(diff);
+        if let Some(mid) = params.get("mission_id").and_then(Value::as_str) {
+            if let Err(err) = factory_core::security::mission_id::validate_mission_id(mid) {
+                return Ok(Self::build_response(
+                    SecurityAnalysisState::ERROR,
+                    None,
+                    0.0,
+                    "input_validation",
+                    vec![err],
+                ));
+            }
+        }
 
-        let system_prompt = "You are a SAST Security Judge (Aethelgard). Analyze the code diff or task instruction for security vulnerabilities (injection, hardcoded secrets, unsafe code, memory leaks). Benign task descriptions, routine functional logic, documentation, diagnostic logs, and health checks without exploit payloads must receive an approved score >= 8.0 (typically 9.0-10.0). Only penalize or reject actual vulnerabilities or dangerous code. Return a JSON object with keys: score (float 0.0-10.0), status ('approved' if score >= 8.0 else 'rejected'), and findings (array of strings).";
-
-        let mut final_score = h_score;
-        let mut final_status = if final_score >= 8.0 {
-            "approved"
-        } else {
-            "rejected"
+        let Some(diff) = params
+            .get("diff")
+            .and_then(Value::as_str)
+            .or_else(|| params.get("artifacts").and_then(Value::as_str))
+        else {
+            return Ok(Self::build_response(
+                SecurityAnalysisState::ERROR,
+                None,
+                0.0,
+                "input_validation",
+                vec!["Missing required string parameter 'diff' or 'artifacts'".to_string()],
+            ));
         };
-        let mut final_findings = h_findings;
 
-        // Intentar consulta al gateway LLM LiteLLM si está disponible
-        if let Ok(request) = CreateChatCompletionRequestArgs::default()
+        let (h_score, mut findings) = Self::heuristic_scan(diff);
+
+        // Fast deterministic rejection when static heuristic rules already drop below 8.0
+        if h_score < 8.0 {
+            return Ok(Self::build_response(
+                SecurityAnalysisState::REJECTED,
+                Some(h_score),
+                h_score,
+                "heuristic_only",
+                findings,
+            ));
+        }
+
+        let system_prompt = "You are a SAST Security Judge (Aethelgard). Analyze the code diff or task instruction for security vulnerabilities (injection, hardcoded secrets, unsafe code, memory leaks). Return ONLY a JSON object with keys: score (float 0.0-10.0), status ('approved' if score >= 8.0 else 'rejected'), and findings (array of strings).";
+
+        let request = match CreateChatCompletionRequestArgs::default()
             .model(&self.model)
             .messages([
                 ChatCompletionRequestSystemMessageArgs::default()
                     .content(system_prompt)
-                    .build()?
+                    .build()
+                    .map_err(|_| anyhow::anyhow!("Failed to construct SAST system prompt"))?
                     .into(),
                 ChatCompletionRequestUserMessageArgs::default()
                     .content(diff)
-                    .build()?
+                    .build()
+                    .map_err(|_| anyhow::anyhow!("Failed to construct SAST user payload"))?
                     .into(),
             ])
             .response_format(ResponseFormat::JsonObject)
             .build()
         {
-            if let Ok(response) = self.client.chat().create(request).await {
-                if let Some(choice) = response.choices.first() {
-                    if let Some(ref text) = choice.message.content {
-                        if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                            if let Some(s) = parsed["score"].as_f64() {
-                                final_score = s;
-                            }
-                            if let Some(f) = parsed["findings"].as_array() {
-                                for item in f {
-                                    if let Some(st) = item.as_str() {
-                                        if !final_findings.contains(&st.to_string()) {
-                                            final_findings.push(st.to_string());
-                                        }
-                                    }
-                                }
-                            }
-                            final_status = if final_score >= 8.0 {
-                                "approved"
-                            } else {
-                                "rejected"
-                            };
-                        }
-                    }
-                }
+            Ok(req) => req,
+            Err(_) => {
+                findings.push("SAST request construction error".to_string());
+                return Ok(Self::build_response(
+                    SecurityAnalysisState::ERROR,
+                    None,
+                    h_score,
+                    "heuristic_only",
+                    findings,
+                ));
+            }
+        };
+
+        // Mandatory LiteLLM SAST check — heuristic_only NEVER produces APPROVED (F001)
+        let response = match tokio::time::timeout(
+            self.request_timeout,
+            self.client.chat().create(request),
+        )
+        .await
+        {
+            Err(_) => {
+                findings.push(
+                    "LiteLLM SAST provider timed out; heuristic_only cannot approve".to_string(),
+                );
+                return Ok(Self::build_response(
+                    SecurityAnalysisState::UNAVAILABLE,
+                    None,
+                    h_score,
+                    "heuristic_only",
+                    findings,
+                ));
+            }
+            Ok(Err(_)) => {
+                findings.push(
+                    "LiteLLM SAST provider unavailable or returned HTTP error; heuristic_only cannot approve"
+                        .to_string(),
+                );
+                return Ok(Self::build_response(
+                    SecurityAnalysisState::UNAVAILABLE,
+                    None,
+                    h_score,
+                    "heuristic_only",
+                    findings,
+                ));
+            }
+            Ok(Ok(resp)) => resp,
+        };
+
+        let Some(raw_text) = response
+            .choices
+            .first()
+            .and_then(|c| c.message.content.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            findings.push("LiteLLM SAST returned empty response content".to_string());
+            return Ok(Self::build_response(
+                SecurityAnalysisState::INCONCLUSIVE,
+                None,
+                h_score,
+                "heuristic_only",
+                findings,
+            ));
+        };
+
+        let parsed: Value = match serde_json::from_str(raw_text) {
+            Ok(val) => val,
+            Err(_) => {
+                findings.push("LiteLLM SAST returned malformed JSON".to_string());
+                return Ok(Self::build_response(
+                    SecurityAnalysisState::ERROR,
+                    None,
+                    h_score,
+                    "heuristic_only",
+                    findings,
+                ));
+            }
+        };
+
+        let Some(llm_score) = parsed
+            .get("score")
+            .and_then(Value::as_f64)
+            .filter(|s| s.is_finite() && (0.0..=10.0).contains(s))
+        else {
+            findings.push(
+                "LiteLLM SAST response missing valid numeric 'score' (0.0..=10.0)".to_string(),
+            );
+            return Ok(Self::build_response(
+                SecurityAnalysisState::INCONCLUSIVE,
+                None,
+                h_score,
+                "heuristic_only",
+                findings,
+            ));
+        };
+
+        let Some(llm_status) = parsed.get("status").and_then(Value::as_str) else {
+            findings.push("LiteLLM SAST response missing required string 'status'".to_string());
+            return Ok(Self::build_response(
+                SecurityAnalysisState::INCONCLUSIVE,
+                None,
+                h_score,
+                "heuristic_only",
+                findings,
+            ));
+        };
+
+        let Some(llm_findings) = parsed.get("findings").and_then(Value::as_array) else {
+            findings.push("LiteLLM SAST response missing required array 'findings'".to_string());
+            return Ok(Self::build_response(
+                SecurityAnalysisState::INCONCLUSIVE,
+                None,
+                h_score,
+                "heuristic_only",
+                findings,
+            ));
+        };
+
+        for item in llm_findings {
+            let Some(st) = item.as_str() else {
+                findings.push("LiteLLM SAST 'findings' contains non-string element".to_string());
+                return Ok(Self::build_response(
+                    SecurityAnalysisState::INCONCLUSIVE,
+                    None,
+                    h_score,
+                    "heuristic_only",
+                    findings,
+                ));
+            };
+            if !findings.contains(&st.to_string()) {
+                findings.push(st.to_string());
             }
         }
 
-        let output_json = json!({
-            "status": final_status,
-            "score": final_score,
-            "threshold": 8.0,
-            "findings": final_findings
-        });
-
-        Ok(CallToolResult {
-            content: vec![McpContent::Text {
-                text: output_json.to_string(),
-            }],
-            is_error: false,
-        })
+        // Validate decision vocabulary and score/decision consistency
+        match llm_status {
+            "approved" if llm_score >= 8.0 => {
+                let final_score = f64::min(h_score, llm_score);
+                Ok(Self::build_response(
+                    SecurityAnalysisState::APPROVED,
+                    Some(final_score),
+                    h_score,
+                    "llm_plus_heuristic",
+                    findings,
+                ))
+            }
+            "rejected" if llm_score < 8.0 => {
+                let final_score = f64::min(h_score, llm_score);
+                Ok(Self::build_response(
+                    SecurityAnalysisState::REJECTED,
+                    Some(final_score),
+                    h_score,
+                    "llm_plus_heuristic",
+                    findings,
+                ))
+            }
+            "rejected" => {
+                let final_score = f64::min(h_score, llm_score);
+                Ok(Self::build_response(
+                    SecurityAnalysisState::REJECTED,
+                    Some(final_score),
+                    h_score,
+                    "llm_plus_heuristic",
+                    findings,
+                ))
+            }
+            "approved" => {
+                findings.push(
+                    "Contradictory LiteLLM SAST decision: status='approved' with score < 8.0"
+                        .to_string(),
+                );
+                Ok(Self::build_response(
+                    SecurityAnalysisState::INCONCLUSIVE,
+                    None,
+                    h_score,
+                    "llm_plus_heuristic",
+                    findings,
+                ))
+            }
+            _ => {
+                findings.push("Unknown LiteLLM SAST decision value in 'status'".to_string());
+                Ok(Self::build_response(
+                    SecurityAnalysisState::INCONCLUSIVE,
+                    None,
+                    h_score,
+                    "llm_plus_heuristic",
+                    findings,
+                ))
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[tokio::test]
-    async fn test_security_review_heuristic_pass() {
-        let tool = SecurityReviewTool::new();
-        let params = json!({ "diff": "fn safe_function() { println!(\"Hello World\"); }" });
-        let result = tool.call(params).await.unwrap();
-        let text = match &result.content[0] {
-            McpContent::Text { text } => text,
+    fn parse_res(res: &CallToolResult) -> Value {
+        match &res.content[0] {
+            McpContent::Text { text } => serde_json::from_str(text).unwrap(),
             _ => panic!("Expected text content"),
-        };
-        let val: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(val["status"], "approved");
-        assert!(val["score"].as_f64().unwrap() >= 8.0);
+        }
+    }
+
+    fn chat_envelope(content: &str) -> Value {
+        json!({
+            "id": "chatcmpl-f001",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "sast-judge",
+            "choices": [{
+                "index": 0,
+                "message": { "role": "assistant", "content": content },
+                "finish_reason": "stop"
+            }]
+        })
     }
 
     #[tokio::test]
-    async fn test_security_review_heuristic_fail() {
-        let tool = SecurityReviewTool::new();
-        let params = json!({ "diff": "let password = \"123456\"; eval(\"dangerous_input\");" });
-        let result = tool.call(params).await.unwrap();
-        let text = match &result.content[0] {
-            McpContent::Text { text } => text,
-            _ => panic!("Expected text content"),
-        };
-        let val: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(val["status"], "rejected");
+    async fn f001_heuristic_above_threshold_when_provider_unavailable_never_approves() {
+        // Connection refused (port 1) while heuristic score is 10.0 MUST be UNAVAILABLE, never APPROVED
+        let tool = SecurityReviewTool::with_endpoint_and_timeout(
+            "http://127.0.0.1:1".to_string(),
+            "sk-test".to_string(),
+            "sast-judge".to_string(),
+            Duration::from_millis(200),
+        );
+        let result = tool
+            .call(json!({ "diff": "fn safe_function() { let x = 1 + 1; }" }))
+            .await
+            .unwrap();
+        assert!(result.is_error);
+        let val = parse_res(&result);
+        assert_eq!(val["state"], "UNAVAILABLE");
+        assert_eq!(val["status"], "unavailable");
+        assert_eq!(val["approved"], false);
+        assert_eq!(val["evaluation_mode"], "heuristic_only");
+        assert_eq!(val["heuristic_score"], 10.0);
+    }
+
+    #[tokio::test]
+    async fn f001_provider_timeout_and_http_500_fail_closed_unavailable() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(250)))
+            .mount(&server)
+            .await;
+
+        let timeout_tool = SecurityReviewTool::with_endpoint_and_timeout(
+            server.uri(),
+            "sk-test".to_string(),
+            "sast-judge".to_string(),
+            Duration::from_millis(40),
+        );
+        let res_timeout = timeout_tool
+            .call(json!({ "diff": "pub fn add(a: i32, b: i32) -> i32 { a + b }" }))
+            .await
+            .unwrap();
+        assert!(res_timeout.is_error);
+        assert_eq!(parse_res(&res_timeout)["state"], "UNAVAILABLE");
+
+        let server_500 = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server_500)
+            .await;
+        let err500_tool = SecurityReviewTool::with_endpoint_and_timeout(
+            server_500.uri(),
+            "sk-test".to_string(),
+            "sast-judge".to_string(),
+            Duration::from_secs(2),
+        );
+        let res_500 = err500_tool
+            .call(json!({ "diff": "pub fn add(a: i32, b: i32) -> i32 { a + b }" }))
+            .await
+            .unwrap();
+        assert!(res_500.is_error);
+        assert_eq!(parse_res(&res_500)["state"], "UNAVAILABLE");
+    }
+
+    #[tokio::test]
+    async fn f001_empty_malformed_missing_fields_and_unknown_decisions_fail_closed() {
+        let cases = [
+            ("", "INCONCLUSIVE"),
+            ("{not-json", "ERROR"),
+            ("{\"score\": 9.5}", "INCONCLUSIVE"),
+            (
+                "{\"score\": 9.5, \"status\": \"maybe\", \"findings\": []}",
+                "INCONCLUSIVE",
+            ),
+            (
+                "{\"score\": 3.0, \"status\": \"approved\", \"findings\": []}",
+                "INCONCLUSIVE",
+            ),
+        ];
+
+        for (body, expected_state) in cases {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(chat_envelope(body)))
+                .mount(&server)
+                .await;
+
+            let tool = SecurityReviewTool::with_endpoint_and_timeout(
+                server.uri(),
+                "sk-test".to_string(),
+                "sast-judge".to_string(),
+                Duration::from_secs(2),
+            );
+            let res = tool
+                .call(json!({ "diff": "pub fn clean() {}" }))
+                .await
+                .unwrap();
+            assert!(res.is_error, "expected is_error for payload {body}");
+            let val = parse_res(&res);
+            assert_eq!(val["state"], expected_state, "payload {body}");
+            assert_eq!(val["approved"], false);
+        }
+    }
+
+    #[tokio::test]
+    async fn f001_valid_provider_approval_rejection_and_heuristic_evasion() {
+        // 1. Valid provider rejection on adversarial input that evades static substring heuristics
+        let evasion_diff = "std::process::Command::new(\"sh\").arg(\"-c\").arg(untrusted);";
+        let (h_score, _) = SecurityReviewTool::heuristic_scan(evasion_diff);
+        assert_eq!(
+            h_score, 10.0,
+            "Input specifically evades substring heuristic"
+        );
+
+        let reject_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(chat_envelope(
+                "{\"score\": 1.5, \"status\": \"rejected\", \"findings\": [\"Arbitrary shell command execution\"]}",
+            )))
+            .mount(&reject_server)
+            .await;
+
+        let reject_tool = SecurityReviewTool::with_endpoint_and_timeout(
+            reject_server.uri(),
+            "sk-test".to_string(),
+            "sast-judge".to_string(),
+            Duration::from_secs(2),
+        );
+        let rej_res = reject_tool
+            .call(json!({ "diff": evasion_diff }))
+            .await
+            .unwrap();
+        assert!(rej_res.is_error);
+        let rej_val = parse_res(&rej_res);
+        assert_eq!(rej_val["state"], "REJECTED");
+        assert_eq!(rej_val["evaluation_mode"], "llm_plus_heuristic");
+
+        // 2. Valid provider approval when both heuristic and LLM approve
+        let approve_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(chat_envelope(
+                "{\"score\": 9.5, \"status\": \"approved\", \"findings\": []}",
+            )))
+            .mount(&approve_server)
+            .await;
+
+        let approve_tool = SecurityReviewTool::with_endpoint_and_timeout(
+            approve_server.uri(),
+            "sk-test".to_string(),
+            "sast-judge".to_string(),
+            Duration::from_secs(2),
+        );
+        let ok_res = approve_tool
+            .call(json!({ "diff": "pub fn add(x: u32, y: u32) -> u32 { x.saturating_add(y) }" }))
+            .await
+            .unwrap();
+        assert!(!ok_res.is_error);
+        let ok_val = parse_res(&ok_res);
+        assert_eq!(ok_val["state"], "APPROVED");
+        assert_eq!(ok_val["status"], "approved");
+        assert_eq!(ok_val["approved"], true);
+        assert_eq!(ok_val["evaluation_mode"], "llm_plus_heuristic");
+    }
+
+    #[tokio::test]
+    async fn test_security_review_heuristic_fail_and_missing_diff() {
+        let tool = SecurityReviewTool::with_endpoint_and_timeout(
+            "http://127.0.0.1:1".to_string(),
+            "sk-test".to_string(),
+            "sast-judge".to_string(),
+            Duration::from_millis(100),
+        );
+
+        let missing = tool
+            .call(json!({ "mission_id": "mission-1" }))
+            .await
+            .unwrap();
+        assert!(missing.is_error);
+        assert_eq!(parse_res(&missing)["state"], "ERROR");
+
+        let fail = tool
+            .call(json!({
+                "mission_id": "mission-1",
+                "artifacts": "let password = \"123456\"; eval(\"dangerous_input\");"
+            }))
+            .await
+            .unwrap();
+        assert!(fail.is_error);
+        let val = parse_res(&fail);
+        assert_eq!(val["state"], "REJECTED");
         assert!(val["score"].as_f64().unwrap() < 8.0);
-        assert!(!val["findings"].as_array().unwrap().is_empty());
     }
 }

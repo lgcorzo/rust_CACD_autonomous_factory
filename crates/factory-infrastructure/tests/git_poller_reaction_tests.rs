@@ -121,6 +121,7 @@ async fn test_github_poller_applies_eyes_reaction_and_ignores_bot() {
         },
         html_url: "https://github.com/owner/repo/pull/20#issuecomment-201".to_string(),
         updated_at: Some(Utc::now()),
+        author_association: Some("COLLABORATOR".to_string()),
     };
 
     let bot_comment = GithubComment {
@@ -131,6 +132,7 @@ async fn test_github_poller_applies_eyes_reaction_and_ignores_bot() {
         },
         html_url: "https://github.com/owner/repo/pull/20#issuecomment-202".to_string(),
         updated_at: Some(Utc::now()),
+        author_association: Some("COLLABORATOR".to_string()),
     };
 
     mock_github

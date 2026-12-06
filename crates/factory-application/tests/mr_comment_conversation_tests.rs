@@ -27,6 +27,7 @@ async fn test_comment_control_interact_and_validate_directives() {
                 },
                 html_url: "https://github.com/my-org/my-repo/pull/42#issuecomment-1001".to_string(),
                 updated_at: Some(Utc::now()),
+                author_association: Some("COLLABORATOR".to_string()),
             })
         });
 
@@ -50,12 +51,18 @@ async fn test_comment_control_interact_and_validate_directives() {
         });
 
     let mut mock_mcp = MockMcpClient::new();
-    mock_mcp.expect_call_tool_json().returning(|_tool, _args| {
-        Ok(serde_json::json!({
-            "is_error": false,
-            "content": [{"type": "text", "text": "{\"status\": \"ok\"}"}]
-        }))
-    });
+    mock_mcp
+        .expect_call_tool_json()
+        .returning(|tool, _args| match tool {
+            "security_review" => Ok(serde_json::json!({
+                "is_error": false,
+                "content": [{"type": "text", "text": "{\"status\": \"approved\", \"score\": 9.5}"}]
+            })),
+            _ => Ok(serde_json::json!({
+                "is_error": false,
+                "content": [{"type": "text", "text": "{\"status\": \"ok\"}"}]
+            })),
+        });
 
     let mut mock_r2r = MockR2rClient::new();
     mock_r2r

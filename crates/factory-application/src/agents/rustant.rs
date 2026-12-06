@@ -351,6 +351,7 @@ impl RustantAgent {
                 "security_review",
                 json!({
                     "mission_id": mission_id,
+                    "diff": mission_results,
                     "artifacts": mission_results,
                     "inference_priority": InferencePriorityClass::CriticalBlocking.as_header_value(),
                 }),

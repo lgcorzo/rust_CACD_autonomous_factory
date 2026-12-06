@@ -546,6 +546,7 @@ mod tests {
                     },
                     html_url: format!("https://github.com/{}/pull/{}/#comment-888", repo, pr),
                     updated_at: Some(Utc::now()),
+                    author_association: Some("COLLABORATOR".to_string()),
                 })
             });
 
@@ -578,6 +579,7 @@ mod tests {
                     },
                     html_url: format!("https://github.com/{}/pull/{}/#comment-888", repo, pr),
                     updated_at: Some(Utc::now()),
+                    author_association: Some("COLLABORATOR".to_string()),
                 })
             });
 

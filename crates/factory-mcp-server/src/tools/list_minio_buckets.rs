@@ -38,6 +38,24 @@ impl Tool for ListMinioBucketsTool {
     }
 
     async fn call(&self, _params: Value) -> anyhow::Result<CallToolResult> {
+        let allow_simulated = env::var("FACTORY_ALLOW_SIMULATED_TELEMETRY")
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+        if !allow_simulated {
+            let result = json!({
+                "status": "unavailable",
+                "provenance": "UNAVAILABLE",
+                "error": "Live MinIO/S3 client is not wired in this MCP server instance."
+            });
+            return Ok(CallToolResult {
+                content: vec![McpContent::Text {
+                    text: result.to_string(),
+                }],
+                is_error: true,
+            });
+        }
+
         let endpoint = env::var("MINIO_ENDPOINT")
             .unwrap_or_else(|_| "http://minio.llm-apps.svc.cluster.local:9000".to_string());
 
@@ -49,7 +67,8 @@ impl Tool for ListMinioBucketsTool {
         ];
 
         let result = json!({
-            "status": "success",
+            "status": "simulated",
+            "provenance": "SIMULATED",
             "endpoint": endpoint,
             "bucket_count": default_buckets.len(),
             "buckets": default_buckets
@@ -77,7 +96,7 @@ mod tests {
             _ => panic!("Expected text content"),
         };
         let val: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(val["status"], "success");
-        assert!(val["buckets"].as_array().unwrap().len() >= 4);
+        assert_eq!(val["provenance"], "UNAVAILABLE");
+        assert_eq!(val["status"], "unavailable");
     }
 }

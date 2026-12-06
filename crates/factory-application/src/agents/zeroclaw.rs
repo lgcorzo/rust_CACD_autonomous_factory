@@ -41,14 +41,21 @@ impl ZeroClawAgent {
         files: &[String],
         worktree_path: Option<&std::path::Path>,
     ) -> anyhow::Result<Value> {
+        let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
+            .map_err(|e| anyhow::anyhow!(e))?;
         tracing::info!(
-            "[ZeroClawAgent:{}] Executing task: {} (worktree={:?})",
-            mission_id,
-            task_description,
-            worktree_path
+            mission_id = %mission_id,
+            worktree = ?worktree_path,
+            "Executing ZeroClaw task"
         );
 
-        // Load checkpointed state
+        let payload_sha256: String = {
+            use sha2::{Digest, Sha256};
+            let digest = Sha256::digest(task_description.as_bytes());
+            digest.iter().map(|b| format!("{:02x}", b)).collect()
+        };
+
+        // Load checkpointed state — only reuse SAST approval when bound to the exact SHA-256 of task_description
         let mut sast_complete = false;
         if let Ok(res) = self
             .mcp_client
@@ -65,7 +72,12 @@ impl ZeroClawAgent {
                 if let Some(content) = res["content"].as_array().and_then(|c| c.first()) {
                     if let Some(text) = content["text"].as_str() {
                         if let Ok(state) = serde_json::from_str::<Value>(text) {
-                            sast_complete = state["sast_complete"].as_bool().unwrap_or(false);
+                            let flag = state["sast_complete"].as_bool().unwrap_or(false);
+                            let matched_hash = state["sast_payload_sha256"]
+                                .as_str()
+                                .map(|h| h == payload_sha256)
+                                .unwrap_or(false);
+                            sast_complete = flag && matched_hash;
                         }
                     }
                 }
@@ -73,42 +85,58 @@ impl ZeroClawAgent {
         }
 
         if !sast_complete {
-            tracing::info!("[ZeroClawAgent:{}] Running SAST Forensic Scan", mission_id);
+            tracing::info!(mission_id = %mission_id, "Running SAST Forensic Scan");
             // 1. SAST Forensic Scan
             let sast_result = self
                 .mcp_client
                 .call_tool_json(
                     "security_review",
                     json!({
+                        "mission_id": mission_id,
                         "diff": task_description
                     }),
                 )
                 .await?;
 
-            // Extract score or status from SAST
-            let is_rejected =
+            // Extract explicit state/status and score from SAST — fail closed on UNAVAILABLE/INCONCLUSIVE/ERROR/REJECTED
+            let is_approved =
                 if let Some(content) = sast_result["content"].as_array().and_then(|c| c.first()) {
                     if let Some(text) = content["text"].as_str() {
                         if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                            parsed["score"].as_f64().unwrap_or(0.0) < 8.0
-                                || parsed["status"] == "rejected"
+                            let state_ok = match parsed.get("state").and_then(Value::as_str) {
+                                Some(st) => st == "APPROVED",
+                                None => {
+                                    parsed.get("status").and_then(Value::as_str) == Some("approved")
+                                }
+                            };
+                            let score_ok = parsed
+                                .get("score")
+                                .and_then(Value::as_f64)
+                                .map(|s| s >= 8.0)
+                                .unwrap_or(false);
+                            let mode_ok = parsed
+                                .get("evaluation_mode")
+                                .and_then(Value::as_str)
+                                .map(|m| m != "heuristic_only" && m != "heuristic_fallback_only")
+                                .unwrap_or(true);
+                            state_ok && score_ok && mode_ok
                         } else {
-                            true // If we can't parse it, fail safely
+                            false
                         }
                     } else {
-                        true
+                        false
                     }
                 } else {
-                    true
+                    false
                 };
 
-            if is_rejected || sast_result["is_error"].as_bool().unwrap_or(false) {
+            if !is_approved || sast_result["is_error"].as_bool().unwrap_or(false) {
                 anyhow::bail!(
-                    "Security scan failed: SAST score < 8.0 or LLM error. Execution blocked."
+                    "Security scan failed: SAST score < 8.0, state not APPROVED, or provider unavailable. Execution blocked."
                 );
             }
 
-            // Save state after successful SAST
+            // Save state after successful SAST bound to payload digest
             let _ = self
                 .mcp_client
                 .call_tool_json(
@@ -116,14 +144,17 @@ impl ZeroClawAgent {
                     json!({
                         "action": "save",
                         "mission_id": mission_id,
-                        "state": { "sast_complete": true }
+                        "state": {
+                            "sast_complete": true,
+                            "sast_payload_sha256": payload_sha256
+                        }
                     }),
                 )
                 .await;
         } else {
             tracing::info!(
-                "[ZeroClawAgent:{}] SAST scan already complete from previous checkpoint. Resuming...",
-                mission_id
+                mission_id = %mission_id,
+                "SAST scan already verified for identical payload digest. Resuming..."
             );
         }
 
