@@ -27,6 +27,7 @@ async fn test_comment_control_interact_and_validate_directives() {
                 },
                 html_url: "https://github.com/my-org/my-repo/pull/42#issuecomment-1001".to_string(),
                 updated_at: Some(Utc::now()),
+                author_association: Some("COLLABORATOR".to_string()),
             })
         });
 

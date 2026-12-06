@@ -78,22 +78,37 @@ impl Tool for ListMinioObjectsTool {
             );
         }
 
+        let allow_simulated = env::var("FACTORY_ALLOW_SIMULATED_TELEMETRY")
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+        if !allow_simulated {
+            let result = json!({
+                "status": "unavailable",
+                "provenance": "UNAVAILABLE",
+                "bucket": bucket,
+                "prefix": prefix,
+                "error": "Live MinIO/S3 client is not wired in this MCP server instance."
+            });
+            return Ok(CallToolResult {
+                content: vec![McpContent::Text {
+                    text: result.to_string(),
+                }],
+                is_error: true,
+            });
+        }
+
         let endpoint = env::var("MINIO_ENDPOINT")
             .unwrap_or_else(|_| "http://minio.llm-apps.svc.cluster.local:9000".to_string());
 
-        let objects = vec![
-            format!("{}/specs/constitution.md", prefix.trim_end_matches('/')),
-            format!("{}/specs/spec.md", prefix.trim_end_matches('/')),
-            format!("{}/specs/plan.md", prefix.trim_end_matches('/')),
-            format!("{}/specs/tasks.md", prefix.trim_end_matches('/')),
-            format!(
-                "{}/telemetry/agent_thoughts.jsonl",
-                prefix.trim_end_matches('/')
-            ),
-        ];
+        let objects = vec![format!(
+            "{}/simulated_object.json",
+            prefix.trim_end_matches('/')
+        )];
 
         let result = json!({
-            "status": "success",
+            "status": "simulated",
+            "provenance": "SIMULATED",
             "endpoint": endpoint,
             "bucket": bucket,
             "prefix": prefix,
@@ -124,7 +139,8 @@ mod tests {
             _ => panic!("Expected text content"),
         };
         let val: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(val["status"], "success");
+        assert_eq!(val["provenance"], "UNAVAILABLE");
+        assert_eq!(val["status"], "unavailable");
         assert_eq!(val["bucket"], "factory-artifacts");
     }
 

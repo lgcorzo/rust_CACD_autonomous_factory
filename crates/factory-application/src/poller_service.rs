@@ -374,6 +374,7 @@ mod tests {
                     html_url: "https://github.com/my-org/my-repo/pull/22#issuecomment-333"
                         .to_string(),
                     updated_at: Some(Utc::now()),
+                    author_association: Some("COLLABORATOR".to_string()),
                 }])
             });
 
@@ -389,6 +390,7 @@ mod tests {
                     html_url: "https://github.com/my-org/my-repo/pull/22#issuecomment-444"
                         .to_string(),
                     updated_at: Some(Utc::now()),
+                    author_association: Some("COLLABORATOR".to_string()),
                 })
             });
 

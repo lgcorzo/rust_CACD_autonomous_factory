@@ -407,7 +407,18 @@ impl SandboxDriver for SubprocessDriver {
         let output = match language {
             "python" => {
                 let mut cmd = Command::new("python3");
-                cmd.arg("-c").arg(code).kill_on_drop(true);
+                cmd.arg("-c")
+                    .arg(code)
+                    .env_remove("GH_TOKEN")
+                    .env_remove("GITHUB_TOKEN")
+                    .env_remove("GITLAB_TOKEN")
+                    .env_remove("GITLAB_API_TOKEN")
+                    .env_remove("JIRA_API_TOKEN")
+                    .env_remove("LITELLM_API_KEY")
+                    .env_remove("R2R_PWD")
+                    .env_remove("MCP_API_BEARER_TOKEN")
+                    .env("HOME", std::env::temp_dir())
+                    .kill_on_drop(true);
                 match timeout(timeout_duration, cmd.output()).await {
                     Ok(res) => res?,
                     Err(_) => {
@@ -552,5 +563,22 @@ mod tests {
         let result = driver.execute("print('hello')", "python").await.unwrap();
         assert!(result.is_success);
         assert_eq!(result.stdout.trim(), "hello");
+    }
+
+    #[tokio::test]
+    async fn f005_subprocess_driver_strips_owner_github_credentials_and_home() {
+        let driver = SubprocessDriver::new()
+            .with_force_production(false)
+            .with_allow_insecure_host_execution(true);
+        unsafe { std::env::set_var("GH_TOKEN", "ghp_synthetic_owner_token_should_not_leak") };
+        let res = driver
+            .execute(
+                "import os; print(os.environ.get('GH_TOKEN', 'NONE'))",
+                "python",
+            )
+            .await
+            .unwrap();
+        assert!(res.is_success);
+        assert_eq!(res.stdout.trim(), "NONE");
     }
 }

@@ -98,26 +98,41 @@ impl ZeroClawAgent {
                 )
                 .await?;
 
-            // Extract score or status from SAST
-            let is_rejected =
+            // Extract explicit state/status and score from SAST — fail closed on UNAVAILABLE/INCONCLUSIVE/ERROR/REJECTED
+            let is_approved =
                 if let Some(content) = sast_result["content"].as_array().and_then(|c| c.first()) {
                     if let Some(text) = content["text"].as_str() {
                         if let Ok(parsed) = serde_json::from_str::<Value>(text) {
-                            parsed["score"].as_f64().unwrap_or(0.0) < 8.0
-                                || parsed["status"] == "rejected"
+                            let state_ok = match parsed.get("state").and_then(Value::as_str) {
+                                Some(st) => st == "APPROVED",
+                                None => {
+                                    parsed.get("status").and_then(Value::as_str) == Some("approved")
+                                }
+                            };
+                            let score_ok = parsed
+                                .get("score")
+                                .and_then(Value::as_f64)
+                                .map(|s| s >= 8.0)
+                                .unwrap_or(false);
+                            let mode_ok = parsed
+                                .get("evaluation_mode")
+                                .and_then(Value::as_str)
+                                .map(|m| m != "heuristic_only" && m != "heuristic_fallback_only")
+                                .unwrap_or(true);
+                            state_ok && score_ok && mode_ok
                         } else {
-                            true // If we can't parse it, fail safely
+                            false
                         }
                     } else {
-                        true
+                        false
                     }
                 } else {
-                    true
+                    false
                 };
 
-            if is_rejected || sast_result["is_error"].as_bool().unwrap_or(false) {
+            if !is_approved || sast_result["is_error"].as_bool().unwrap_or(false) {
                 anyhow::bail!(
-                    "Security scan failed: SAST score < 8.0 or LLM error. Execution blocked."
+                    "Security scan failed: SAST state not APPROVED, score < 8.0, or provider unavailable. Execution blocked."
                 );
             }
 

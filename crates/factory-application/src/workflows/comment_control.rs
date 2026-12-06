@@ -274,6 +274,7 @@ mod tests {
                     html_url: "https://github.com/my-org/my-repo/issues/10#issuecomment-9999"
                         .to_string(),
                     updated_at: Some(Utc::now()),
+                    author_association: Some("COLLABORATOR".to_string()),
                 })
             });
 

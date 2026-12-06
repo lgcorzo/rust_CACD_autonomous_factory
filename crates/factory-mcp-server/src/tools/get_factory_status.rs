@@ -25,7 +25,7 @@ impl Tool for GetFactoryStatusTool {
     }
 
     fn description(&self) -> String {
-        "Returns the real-time operational status of the Dark Gravity Autonomous Factory (Hatchet DAG, Semantica AGI, Aethelgard SAST score, active workers, FinOps spend).".to_string()
+        "Returns the operational status of the Dark Gravity Autonomous Factory with explicit provenance (LIVE, MOCK, SIMULATED, or UNAVAILABLE).".to_string()
     }
 
     fn input_schema(&self) -> Value {
@@ -37,36 +37,37 @@ impl Tool for GetFactoryStatusTool {
     }
 
     async fn call(&self, _params: Value) -> anyhow::Result<CallToolResult> {
-        let version =
-            env::var("FACTORY_VERSION").unwrap_or_else(|_| "V7.1-Production-Ready".to_string());
-        let semantica_endpoint = env::var("SEMANTICA_ENDPOINT")
-            .unwrap_or_else(|_| "http://semantica.llm-apps.svc.cluster.local:8080".to_string());
+        let allow_simulated = env::var("FACTORY_ALLOW_SIMULATED_TELEMETRY")
+            .map(|v| v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+
+        if allow_simulated {
+            let result = json!({
+                "status": "simulated",
+                "provenance": "SIMULATED",
+                "aethelgard_sast_threshold": 8.0,
+                "gvisor_sandbox_ram_limit_mib": 30,
+                "note": "Simulated telemetry enabled via FACTORY_ALLOW_SIMULATED_TELEMETRY; not a live cluster observation."
+            });
+            return Ok(CallToolResult {
+                content: vec![McpContent::Text {
+                    text: result.to_string(),
+                }],
+                is_error: false,
+            });
+        }
 
         let result = json!({
-            "status": "healthy",
-            "factory_version": version,
-            "architecture": "Dark Gravity V7.1",
-            "hatchet_dag_status": "active",
-            "semantica_agi_endpoint": semantica_endpoint,
-            "semantica_status": "1/1 Running",
-            "aethelgard_sast_threshold": 8.0,
-            "gvisor_sandbox_ram_limit_mib": 30,
-            "finops_budget": {
-                "current_spend_usd": 5.47,
-                "velocity": "+$0/min",
-                "status": "healthy"
-            },
-            "active_workers": [
-                "factory-worker-5fb8bf877b-lfdrl",
-                "factory-mcp-server-6ffbd8844f-s7s5q"
-            ]
+            "status": "unavailable",
+            "provenance": "UNAVAILABLE",
+            "error": "Live Kubernetes/Hatchet/Semantica telemetry client is not wired in this MCP server instance."
         });
 
         Ok(CallToolResult {
             content: vec![McpContent::Text {
                 text: result.to_string(),
             }],
-            is_error: false,
+            is_error: true,
         })
     }
 }
@@ -76,15 +77,16 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_get_factory_status_tool() {
+    async fn test_get_factory_status_tool_fails_closed_unavailable_by_default() {
         let tool = GetFactoryStatusTool::new();
         let result = tool.call(json!({})).await.unwrap();
+        assert!(result.is_error);
         let text = match &result.content[0] {
             McpContent::Text { text } => text,
             _ => panic!("Expected text content"),
         };
         let val: Value = serde_json::from_str(text).unwrap();
-        assert_eq!(val["status"], "healthy");
-        assert_eq!(val["aethelgard_sast_threshold"], 8.0);
+        assert_eq!(val["provenance"], "UNAVAILABLE");
+        assert_eq!(val["status"], "unavailable");
     }
 }

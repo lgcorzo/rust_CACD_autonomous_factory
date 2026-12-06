@@ -148,29 +148,80 @@ impl AuditorAgent {
         let Some(arr) = recommendations.as_array() else {
             anyhow::bail!("FAILED: LiteLLM response violated audit schema (expected JSON array)");
         };
+        const ALLOWED_TARGET_AGENTS: &[&str] =
+            &["rustant", "zeroclaw", "doc_agent", "finops", "auditor"];
+
         for item in arr {
-            let valid_type = item
-                .get("type")
-                .and_then(Value::as_str)
-                .map(|t| matches!(t, "prompt_adjustment" | "tool_modification"))
-                .unwrap_or(false);
-            let has_target = item
-                .get("target_agent")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .is_some()
-                || item
-                    .get("target_tool")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty())
-                    .is_some();
-            let has_rec = item
+            let Some(obj) = item.as_object() else {
+                anyhow::bail!("FAILED: Audit recommendation entry must be a JSON object");
+            };
+            if let Some(resp_mid) = obj.get("mission_id") {
+                let Some(resp_mid_str) = resp_mid.as_str() else {
+                    anyhow::bail!("FAILED: Audit recommendation 'mission_id' must be a string");
+                };
+                if resp_mid_str != mission_id {
+                    anyhow::bail!(
+                        "FAILED: Audit recommendation mission_id '{}' mismatches bound mission '{}'",
+                        resp_mid_str,
+                        mission_id
+                    );
+                }
+            }
+            let rec_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
+            let target_agent = obj.get("target_agent").and_then(Value::as_str);
+            let target_tool = obj.get("target_tool").and_then(Value::as_str);
+
+            match rec_type {
+                "prompt_adjustment" => {
+                    if target_tool.is_some() || obj.contains_key("target_tool") {
+                        anyhow::bail!(
+                            "FAILED: Ambiguous/contradictory audit item sets both prompt_adjustment and target_tool"
+                        );
+                    }
+                    if target_agent
+                        .filter(|s| ALLOWED_TARGET_AGENTS.contains(s))
+                        .is_none()
+                    {
+                        anyhow::bail!(
+                            "FAILED: Missing or untrusted 'target_agent' identity in prompt_adjustment"
+                        );
+                    }
+                }
+                "tool_modification" => {
+                    if target_agent.is_some() || obj.contains_key("target_agent") {
+                        anyhow::bail!(
+                            "FAILED: Ambiguous/contradictory audit item sets both tool_modification and target_agent"
+                        );
+                    }
+                    let valid_tool = target_tool
+                        .filter(|s| {
+                            !s.is_empty()
+                                && s.len() <= 64
+                                && s.chars().all(|c| {
+                                    c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'
+                                })
+                        })
+                        .is_some();
+                    if !valid_tool {
+                        anyhow::bail!(
+                            "FAILED: Missing or invalid 'target_tool' identifier in tool_modification"
+                        );
+                    }
+                }
+                _ => {
+                    anyhow::bail!("FAILED: Unknown recommendation 'type' in audit response");
+                }
+            }
+
+            let valid_rec = obj
                 .get("recommendation")
                 .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
+                .filter(|s| !s.trim().is_empty() && s.len() <= 4096)
                 .is_some();
-            if !valid_type || !has_target || !has_rec {
-                anyhow::bail!("FAILED: LiteLLM response violated audit recommendation item schema");
+            if !valid_rec {
+                anyhow::bail!(
+                    "FAILED: Missing, invalid-type, or oversized 'recommendation' in audit response"
+                );
             }
         }
 
@@ -247,24 +298,44 @@ impl Agent for AuditorAgent {
     }
 
     async fn execute(&self, task_description: &str) -> anyhow::Result<Value> {
-        let extracted_id = serde_json::from_str::<Value>(task_description)
-            .ok()
-            .and_then(|v| {
-                v.get("mission_id")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| task_description.trim().to_string());
+        const ALLOWED_CALLERS: &[&str] =
+            &["hatchet-orchestrator", "rustant-reviewer", "operator-cli"];
 
-        let mission_id = factory_core::security::mission_id::validate_mission_id(&extracted_id)
-            .map_err(|e| {
+        let parsed: Value = serde_json::from_str(task_description).map_err(|_| {
+            anyhow::anyhow!(
+                "INCONCLUSIVE: AuditorAgent::execute requires a JSON object with explicit 'mission_id' and 'caller_identity'"
+            )
+        })?;
+        let Some(obj) = parsed.as_object() else {
+            anyhow::bail!("INCONCLUSIVE: AuditorAgent::execute payload must be a JSON object");
+        };
+
+        let raw_mid = obj
+            .get("mission_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
                 anyhow::anyhow!(
-                    "INCONCLUSIVE: AuditorAgent::execute requires a valid bound mission_id ({})",
-                    e
+                    "INCONCLUSIVE: Missing or non-string 'mission_id' in AuditorAgent::execute"
+                )
+            })?;
+        let mission_id = factory_core::security::mission_id::validate_mission_id(raw_mid)
+            .map_err(|e| anyhow::anyhow!("INCONCLUSIVE: Invalid 'mission_id' ({})", e))?;
+
+        let caller_identity = obj
+            .get("caller_identity")
+            .and_then(Value::as_str)
+            .filter(|id| ALLOWED_CALLERS.contains(id))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "INCONCLUSIVE: Missing or untrusted 'caller_identity' in AuditorAgent::execute"
                 )
             })?;
 
-        tracing::info!(mission_id = %mission_id, "Executing AuditorAgent bound mission");
+        tracing::info!(
+            mission_id = %mission_id,
+            caller_identity = %caller_identity,
+            "Executing AuditorAgent bound mission"
+        );
         let logs = self.analyze_dag_logs(mission_id).await?;
         self.audit_mission(mission_id, &logs).await
     }
@@ -405,10 +476,43 @@ mod tests {
 
         unsafe { std::env::set_var("LITELLM_API_BASE", server.uri()) };
         let schema_err = agent.audit_mission("test-mission", &[]).await.unwrap_err();
-        assert!(
-            schema_err
-                .to_string()
-                .contains("FAILED: LiteLLM response violated audit")
-        );
+        assert!(schema_err.to_string().contains("FAILED:"));
+
+        // Reject missing caller_identity, invalid types, untrusted target_agent, contradictory fields, and cross-mission mismatch
+        for bad_exec in [
+            "{\"mission_id\": \"test-mission\"}",
+            "{\"mission_id\": 123, \"caller_identity\": \"hatchet-orchestrator\"}",
+            "{\"mission_id\": \"test-mission\", \"caller_identity\": \"spoofed-caller\"}",
+        ] {
+            let e = agent.execute(bad_exec).await.unwrap_err();
+            assert!(e.to_string().contains("INCONCLUSIVE:"), "input: {bad_exec}");
+        }
+
+        for bad_llm_json in [
+            "[{\"type\": \"prompt_adjustment\", \"target_agent\": \"rogue_agent\", \"recommendation\": \"x\"}]",
+            "[{\"type\": \"prompt_adjustment\", \"target_agent\": \"rustant\", \"target_tool\": \"run_tests\", \"recommendation\": \"contradictory\"}]",
+            "[{\"type\": \"prompt_adjustment\", \"mission_id\": \"other-mission\", \"target_agent\": \"rustant\", \"recommendation\": \"cross-mission\"}]",
+            "[{\"type\": \"tool_modification\", \"target_tool\": 42, \"recommendation\": \"bad-type\"}]",
+        ] {
+            let srv = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "chatcmpl-f004",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "gpt-4",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": bad_llm_json },
+                        "finish_reason": "stop"
+                    }]
+                })))
+                .mount(&srv)
+                .await;
+            unsafe { std::env::set_var("LITELLM_API_BASE", srv.uri()) };
+            let err = agent.audit_mission("test-mission", &[]).await.unwrap_err();
+            assert!(err.to_string().contains("FAILED:"), "case: {bad_llm_json}");
+        }
     }
 }
