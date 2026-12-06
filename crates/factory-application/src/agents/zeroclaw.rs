@@ -132,7 +132,7 @@ impl ZeroClawAgent {
 
             if !is_approved || sast_result["is_error"].as_bool().unwrap_or(false) {
                 anyhow::bail!(
-                    "Security scan failed: SAST state not APPROVED, score < 8.0, or provider unavailable. Execution blocked."
+                    "Security scan failed: SAST score < 8.0, state not APPROVED, or provider unavailable. Execution blocked."
                 );
             }
 
