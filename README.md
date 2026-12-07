@@ -8,7 +8,7 @@
 
 Kubernetes-native, Continuous Agentic / Continuous Deployment (CA/CD) orchestrator in Rust that turns labeled GitHub/GitLab issues into sandboxed, human-reviewed Pull Requests.
 
-**Status (`checked 2026-12-05`):** `Live observed` on single-node lab cluster (`v0.3.4`) · No third-party certification (EU AI Act, SOC 2, ISO) is claimed.
+**Status (`checked 2026-12-07`, `main` at `622c11ca`):** `Live observed` on single-node lab cluster (`v0.3.4`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
 
 ## What / Why / Status
 - **What:** A 5-crate Rust workspace (`factory-core`, `factory-application`, `factory-mcp-server`, `factory-infrastructure`, `factory-cli`) executing **5 durable Hatchet steps after Kafka ingestion (6 stages end to end)**.
@@ -58,7 +58,8 @@ cargo test --workspace
 
 ## Limitations & Non-Goals
 - **Single-node lab:** Evidence is from a single-node MicroK8s lab host; multi-node HA is `Designed`.
-- **No autonomous merges:** Vertex 4 HITL strictly prohibits agents from merging into `main`.
+- **Human-in-the-Loop merge policy & residual risk (`F005` OPEN):** Vertex 4 HITL prohibits autonomous merges into `main` by policy; however, `F005` remains `OPEN` because an agent sharing the owner's personal token retains technical merge capability while the repository ruleset requires `0` additional approvals.
+- **Open audit findings:** `F005` (`OPEN`), `WIKI-001` (`PARTIAL` — Wiki workflow write-token dependency), `LIVE-DEP` (`BLOCKED` — live-service runtime checks not executed locally), and `AUD-010` (`OPEN` — host CRI `runsc` shim handler verification). See [`evidence/adversarial-audit/mission-3-1/final-report.md`](evidence/adversarial-audit/mission-3-1/final-report.md).
 - **No third-party certifications:** Controls are aligned with / informed by EU AI Act, SOC 2, and ISO/IEC 42010; no formal certification is claimed.
 - **Firecracker:** Not implemented; isolation uses `gVisor` (`runsc`).
 
