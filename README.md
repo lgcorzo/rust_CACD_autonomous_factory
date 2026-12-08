@@ -8,14 +8,14 @@
 
 > **AI agents operate. Sandboxes contain. Evidence proves. Humans govern.**
 
-Kubernetes-native, Continuous Agentic / Continuous Deployment (CA/CD) orchestrator in Rust operating across a heterogeneous testbed of **66 public repositories** (`64` active = `22` original + `42` maintained forks, plus `2` archived public repos) to turn labeled GitHub/GitLab issues into sandboxed, evidence-backed, human-reviewed Pull Requests.
+Kubernetes-native, Continuous Agentic / Continuous Deployment (CA/CD) orchestrator in Rust that replaces ad-hoc *"vibe coding"* with **Spec-Driven Orchestration** (`spec-kit` + `speckit-superpowers-bridge`), **deterministic testing** inside `gVisor` (`runsc`) sandboxes, and strict **Human-in-the-Loop (HITL)** review before a single line of code is merged.
 
-**Status (`checked 2026-12-08`, `main` at `992b5eee`):** `Live observed` on single-node lab cluster (`v0.3.4`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
+**Status (`checked 2026-12-08`, `main` at `388c43fa`):** `Live observed` on single-node lab cluster (`v0.3.4`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
 
 ## What / Why / Status
-- **What:** A 5-crate Rust workspace (`factory-core`, `factory-application`, `factory-mcp-server`, `factory-infrastructure`, `factory-cli`) executing **5 durable Hatchet steps after Kafka ingestion (6 stages end to end)**.
-- **Why:** Automate repetitive issue-to-PR remediation with deterministic checkpoints, `gVisor` (`runsc`) sandboxing, and strict Human-in-the-Loop (HITL) merge gates.
-- **Status:** Core 5-step Hatchet DAG and `gVisor` resource clamping are `Live observed`; multi-node chaos/soak drills remain `Designed`.
+- **What:** A 5-crate Rust workspace (`factory-core`, `factory-application`, `factory-mcp-server`, `factory-infrastructure`, `factory-cli`) executing **5 durable Hatchet steps after Kafka ingestion (6 stages end to end)** with **Spec-Driven Development (SDD)** task-wave planning (`partition_execution_waves()`).
+- **Why:** Prevent machine-speed technical debt by enforcing spec-driven orchestration, deterministic testing and security checkpoints, `gVisor` (`runsc`) execution boundaries, and strict Human-in-the-Loop (HITL) merge gates.
+- **Status:** Core 5-step Hatchet DAG and `gVisor` resource clamping are `Live observed`; portfolio-wide autonomous rollout across 66 repositories and multi-node chaos/soak drills remain `Designed` / experimental.
 
 ## Architecture
 
@@ -43,7 +43,7 @@ cargo test --workspace
 
 ## Portfolio Execution Model: 5 Sequential Waves (Spec 004)
 
-To avoid dependency drift, cluster contention, and unreviewed parallel churn across **66 public repositories**, Dark Gravity operates sequentially ("one by one") across 5 prioritized waves:
+To avoid dependency drift, cluster contention, and unreviewed parallel churn across **66 public repositories** (`64` active: `22` original + `42` maintained forks, plus `2` archived: `lgcorzo/kes` and `lgcorzo/devops_job_shop_scheduling`), Dark Gravity organizes the portfolio into 5 prioritized rollout waves (`Designed` / experimental portfolio model; task-level SDD execution waves within a mission are implemented in Rust via `partition_execution_waves()`, while end-to-end autonomous management of all 66 repositories remains experimental):
 
 | Wave | Scope | Role in Portfolio |
 | :--- | :--- | :--- |
