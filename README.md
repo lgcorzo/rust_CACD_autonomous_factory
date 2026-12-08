@@ -1,4 +1,4 @@
-# Dark Gravity: CA/CD Autonomous Agent Factory
+# Dark Gravity — Autonomous Portfolio Engineering (CA/CD Factory)
 
 [![CI/CD Pipeline](https://github.com/lgcorzo/rust_CACD_autonomous_factory/actions/workflows/pipeline.yml/badge.svg)](https://github.com/lgcorzo/rust_CACD_autonomous_factory/actions/workflows/pipeline.yml)
 [![Wiki Content Sync](https://github.com/lgcorzo/rust_CACD_autonomous_factory/actions/workflows/docs-to-wiki.yml/badge.svg)](https://github.com/lgcorzo/rust_CACD_autonomous_factory/actions/workflows/docs-to-wiki.yml)
@@ -6,9 +6,11 @@
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B%20%7C%20Edition%202024-orange.svg)](Cargo.toml)
 [![Portal](https://img.shields.io/badge/Portal-lgcorzo.github.io-00f0ff.svg)](https://lgcorzo.github.io/start-here)
 
-Kubernetes-native, Continuous Agentic / Continuous Deployment (CA/CD) orchestrator in Rust that turns labeled GitHub/GitLab issues into sandboxed, human-reviewed Pull Requests.
+> **AI agents operate. Sandboxes contain. Evidence proves. Humans govern.**
 
-**Status (`checked 2026-12-07`, `main` at `622c11ca`):** `Live observed` on single-node lab cluster (`v0.3.4`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
+Kubernetes-native, Continuous Agentic / Continuous Deployment (CA/CD) orchestrator in Rust operating across a heterogeneous testbed of **66 public repositories** (`64` active = `22` original + `42` maintained forks, plus `2` archived public repos) to turn labeled GitHub/GitLab issues into sandboxed, evidence-backed, human-reviewed Pull Requests.
+
+**Status (`checked 2026-12-08`, `main` at `992b5eee`):** `Live observed` on single-node lab cluster (`v0.3.4`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
 
 ## What / Why / Status
 - **What:** A 5-crate Rust workspace (`factory-core`, `factory-application`, `factory-mcp-server`, `factory-infrastructure`, `factory-cli`) executing **5 durable Hatchet steps after Kafka ingestion (6 stages end to end)**.
@@ -38,6 +40,23 @@ cd rust_CACD_autonomous_factory
 cargo check --workspace
 cargo test --workspace
 ```
+
+## Portfolio Execution Model: 5 Sequential Waves (Spec 004)
+
+To avoid dependency drift, cluster contention, and unreviewed parallel churn across **66 public repositories**, Dark Gravity operates sequentially ("one by one") across 5 prioritized waves:
+
+| Wave | Scope | Role in Portfolio |
+| :--- | :--- | :--- |
+| **Wave 0 (Canary)** | Core Factory & Internal GitOps Control Plane | Orchestrator core (`rust_CACD_autonomous_factory`) and declarative cluster state |
+| **Wave 1 (Owned Apps)** | First-party domain targets | Production MLOps (`mlops-python-package`), LLMOps (`llmops-python-package`), Rust microservices (`fastapi-autogen-team`) & CV pipelines |
+| **Wave 2 (Strategic Forks)** | Core ecosystem tooling forks | SDD tooling, GraphRAG engines (`semantica`), AST parsers (`deepwiki-rs`) & LLM gateways |
+| **Wave 3 (Infrastructure)** | Sovereign infrastructure forks | Decoupled storage, telemetry & SIMD forks under `MAINTAINED_FORK_PROFILE` |
+| **Wave 4 (Public Portal)** | Canonical claims & audit hub | Automated verification of public claims & evidence ([`lgcorzo.github.io`](https://lgcorzo.github.io/start-here)) |
+
+### Knowing When NOT to Act (Safety Guardrails)
+- **Frozen Archives:** Repositories such as `lgcorzo/kes` (`FROZEN_READONLY`) remain permanently read-only and excluded from automated mutations.
+- **Self-Referential Safety Guard:** Missions targeting the factory's own core repository trigger heightened scrutiny and mandatory manual human merge gates.
+- **Non-Intrusive Fork Governance:** Maintained forks (`42` active) preserve upstream directory layouts and `LICENSE` files, omit `upstream` remotes, and avoid intrusive scaffolding (`MAINTAINED_FORK_PROFILE`).
 
 ## Sandbox Profiles
 

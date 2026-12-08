@@ -1,8 +1,9 @@
 ---
 manifest_version: "1.0"
-platform: "Dark Gravity"
+platform: "Dark Gravity — Autonomous Portfolio Engineering"
 repository: "rust_CACD_autonomous_factory"
 tier: "core_factory"
+wave: "Wave 0 (Canary)"
 visibility: "public"
 canonical_hub: "https://lgcorzo.github.io/start-here"
 auditor_pack: "https://lgcorzo.github.io/docs/auditor/"
@@ -13,11 +14,11 @@ knowledge_graph: "https://lgcorzo.github.io/knowledge_graph.json"
 # Dark Gravity Agent Manifest (`rust_CACD_autonomous_factory`)
 
 ## What Dark Gravity Is
-Dark Gravity is a Kubernetes-native **Autonomous Software Factory (CA/CD)** built in Rust (Edition 2024) and reconciled declaratively via pull-based GitOps, Hatchet durable DAGs, Apache Kafka event buses, `gVisor` (`runsc`) sandboxes, Ed25519 W3C Verifiable Credentials with `54.2 ns` Vault JIT RAM zeroization, and hybrid R2R/Semantica GraphRAG memory.
+Dark Gravity (**Autonomous Portfolio Engineering**) is a Kubernetes-native **Autonomous Software Factory (CA/CD)** built in Rust (Edition 2024) — *"AI agents operate. Sandboxes contain. Evidence proves. Humans govern."* — reconciled declaratively via pull-based GitOps, Hatchet durable DAGs, Apache Kafka event buses, `gVisor` (`runsc`) sandboxes, Ed25519 W3C Verifiable Credentials with `54.2 ns` Vault JIT RAM zeroization, and hybrid R2R/Semantica GraphRAG memory.
 
 ## How This Repo Fits
-- **Repository**: `rust_CACD_autonomous_factory` (`core_factory`)
-- **Role**: Core 5-crate Rust 2024 CA/CD orchestrator (`factory-core`, `factory-application`, `factory-infrastructure`, `factory-mcp-server`, `factory-cli`), `AgentWorkspace` operator (`ADR-008`), and Hatchet workflow runtime.
+- **Repository**: `rust_CACD_autonomous_factory` (`core_factory` · **Wave 0 — Canary**)
+- **Role**: Core 5-crate Rust 2024 CA/CD orchestrator (`factory-core`, `factory-application`, `factory-infrastructure`, `factory-mcp-server`, `factory-cli`), `AgentWorkspace` operator (`ADR-008`), and Hatchet workflow runtime coordinating sequential portfolio waves (`Waves 0–4`).
 - **Local Docs**: [AGENTS.md](./AGENTS.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [REPOSITORIES.md](./REPOSITORIES.md)
 
 ## Global Architecture Spine
@@ -40,4 +41,4 @@ Dark Gravity is a Kubernetes-native **Autonomous Software Factory (CA/CD)** buil
 - Read-Only Knowledge MCP: `dark-gravity-mcp` (distinct from privileged runtime `crates/factory-mcp-server/`)
 
 ## Do Not Misclassify
-Do **not** evaluate `rust_CACD_autonomous_factory` in isolation from its Internal GitOps Control Plane, `speckit-superpowers-bridge`, sovereign AI/storage forks (`42` maintained forks across `64` public repos), and managed domain targets (`mlops-python-package`, `llmops-python-package`, `fastapi-autogen-team`).
+Do **not** evaluate `rust_CACD_autonomous_factory` in isolation from its Internal GitOps Control Plane, `speckit-superpowers-bridge`, sovereign AI/storage forks (`42` active maintained forks across `66` public repos = `64` active + `2` archived), and managed domain targets (`mlops-python-package`, `llmops-python-package`, `fastapi-autogen-team`).
