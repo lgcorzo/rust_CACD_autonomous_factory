@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn test_gvisor_k8s_driver_fails_closed_without_host_fallback_when_cluster_unavailable() {
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     // Point KUBECONFIG to a guaranteed non-existent endpoint so K8s isolation is unavailable
@@ -56,6 +57,7 @@ async fn test_gvisor_k8s_driver_live_sandbox_execution_opt_in() {
         return;
     }
 
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let driver = GvisorK8sDriver;
     let result = driver

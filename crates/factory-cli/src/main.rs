@@ -195,6 +195,7 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let _guard = sentry::init((
         "https://2c78059d7a60a77da9bd8cc9a6affd33@o4511678618271744.ingest.de.sentry.io/4511701441445968",
