@@ -50,3 +50,5 @@ graphify-out/
 .specify/
 .agents/openwiki/
 /openwiki/
+.code-review-graph/
+*.log
