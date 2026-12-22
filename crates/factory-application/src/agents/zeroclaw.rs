@@ -378,9 +378,8 @@ impl ZeroClawAgent {
         for p in &task.target_files {
             if Self::is_code_target_file(p) {
                 let existing = existing_files.get(p).map(String::as_str);
-                artifacts.push(
-                    Self::synthesize_code_with_llm(mission_id, task, p, existing).await?,
-                );
+                artifacts
+                    .push(Self::synthesize_code_with_llm(mission_id, task, p, existing).await?);
             } else {
                 artifacts.push(Self::synthesize_target_file(mission_id, task, p));
             }
@@ -726,9 +725,15 @@ mod tests {
             ZeroClawAgent::strip_code_fence("fn bar() {}"),
             "fn bar() {}"
         );
-        assert!(ZeroClawAgent::is_code_target_file("src/interface/http/handlers.rs"));
+        assert!(ZeroClawAgent::is_code_target_file(
+            "src/interface/http/handlers.rs"
+        ));
         assert!(!ZeroClawAgent::is_code_target_file("openwiki/Home.md"));
-        assert!(!ZeroClawAgent::is_code_target_file(".specify/integration.json"));
-        assert!(!ZeroClawAgent::is_code_target_file("evidence/missions/m1.md"));
+        assert!(!ZeroClawAgent::is_code_target_file(
+            ".specify/integration.json"
+        ));
+        assert!(!ZeroClawAgent::is_code_target_file(
+            "evidence/missions/m1.md"
+        ));
     }
 }
