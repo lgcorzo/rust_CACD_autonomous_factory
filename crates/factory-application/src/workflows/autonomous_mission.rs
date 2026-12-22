@@ -1614,8 +1614,14 @@ pub fn create_mission_workflow_with_clients(
                         }
                         Err(e) => {
                             let err_str = e.to_string();
-                            if err_str.contains("Cargo.toml not found in sandbox workspace") {
-                                let has_real_code = ctx
+                            tracing::warn!(
+                                "[zeroclaw-validate:{}] validate_mission error (attempt {}): {}",
+                                mission_id,
+                                attempt,
+                                err_str
+                            );
+                            if err_str.contains("Cargo.toml not found") {
+                                let exec_has_real_code = ctx
                                     .parent_output("zeroclaw-execute")
                                     .await
                                     .map(|exec_out| {
@@ -1624,7 +1630,25 @@ pub fn create_mission_workflow_with_clients(
                                             .any(|(p, _)| is_real_code_artifact(p))
                                     })
                                     .unwrap_or(false);
-                                if has_real_code {
+                                let fan_in_has_real_code = if exec_has_real_code {
+                                    true
+                                } else {
+                                    ctx.parent_output("fan-in-synthesize")
+                                        .await
+                                        .map(|fan_in_out| {
+                                            extract_delivery_artifacts(&fan_in_out)
+                                                .iter()
+                                                .any(|(p, _)| is_real_code_artifact(p))
+                                        })
+                                        .unwrap_or(false)
+                                };
+                                tracing::info!(
+                                    "[zeroclaw-validate:{}] Cargo.toml not found check: exec_has_real_code={}, fan_in_has_real_code={}",
+                                    mission_id,
+                                    exec_has_real_code,
+                                    fan_in_has_real_code
+                                );
+                                if fan_in_has_real_code {
                                     tracing::info!(
                                         "[zeroclaw-validate:{}] No Cargo.toml mounted in offline 512Mi sandbox; delegating full cargo test verification to PR GitHub Actions CI.",
                                         mission_id
