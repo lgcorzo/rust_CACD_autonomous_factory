@@ -548,7 +548,15 @@ impl ZeroClawAgent {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!("Validation execution error on attempt {}: {}", attempt, e);
+                    let err_str = e.to_string();
+                    if err_str.contains("Cargo.toml not found in sandbox workspace") {
+                        return Err(e);
+                    }
+                    tracing::warn!(
+                        "Validation execution error on attempt {}: {}",
+                        attempt,
+                        err_str
+                    );
                 }
             }
 
