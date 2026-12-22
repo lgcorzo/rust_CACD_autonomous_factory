@@ -67,6 +67,31 @@ impl RustantAgent {
         a2a_client.dispatch(&req).await
     }
 
+    fn extract_target_files_from_goal(goal: &str) -> Vec<String> {
+        const EXTENSIONS: &[&str] = &[
+            ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".toml", ".yaml", ".yml",
+        ];
+        let mut out = Vec::new();
+        for raw in goal.split(|c: char| {
+            c.is_whitespace() || matches!(c, '`' | '\'' | '"' | '(' | ')' | ',' | ';' | '[' | ']')
+        }) {
+            let candidate = raw.trim().trim_start_matches("./").trim_end_matches(':');
+            if candidate.is_empty() || candidate.contains("://") || candidate.contains("..") {
+                continue;
+            }
+            let has_path = candidate.contains('/')
+                || matches!(candidate, "Cargo.toml" | "pyproject.toml" | "package.json");
+            let has_ext = EXTENSIONS.iter().any(|ext| candidate.ends_with(ext));
+            let is_doc_or_meta = candidate.starts_with(".specify/")
+                || candidate.starts_with("openwiki/")
+                || candidate.starts_with("evidence/");
+            if has_path && has_ext && !is_doc_or_meta && !out.contains(&candidate.to_string()) {
+                out.push(candidate.to_string());
+            }
+        }
+        out
+    }
+
     pub async fn plan_mission(&self, mission_id: &str, goal: &str) -> anyhow::Result<Value> {
         let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -183,7 +208,16 @@ impl RustantAgent {
             let enable_swarm_lanes = goal.contains("[P]")
                 || goal.to_lowercase().contains("swarm mode")
                 || goal.to_lowercase().contains("parallel lanes");
-            sdd_tasks = if enable_swarm_lanes {
+            let extracted_code_files = Self::extract_target_files_from_goal(goal);
+            sdd_tasks = if !extracted_code_files.is_empty() {
+                vec![factory_core::SddTaskItem {
+                    id: "T001".to_string(),
+                    description: goal.to_string(),
+                    is_parallel: false,
+                    dependencies: vec![],
+                    target_files: extracted_code_files,
+                }]
+            } else if enable_swarm_lanes {
                 vec![
                     factory_core::SddTaskItem {
                         id: "T001".to_string(),
@@ -575,5 +609,12 @@ mod tests {
                 .target_files
                 .contains(&"crates/factory-infrastructure/src/pipeline_classifier.rs".to_string())
         );
+    }
+
+    #[test]
+    fn test_extract_target_files_from_goal() {
+        let goal = "Target file: `src/interface/http/handlers.rs`\nTest get_models() returns 200 OK and route_query() returns 422. Ignore `openwiki/Home.md` and `https://example.com/a.rs`.";
+        let files = RustantAgent::extract_target_files_from_goal(goal);
+        assert_eq!(files, vec!["src/interface/http/handlers.rs".to_string()]);
     }
 }
