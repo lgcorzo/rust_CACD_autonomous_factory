@@ -136,14 +136,10 @@ impl GitPlatformPoller {
                             {
                                 continue;
                             }
-                            if matches!(
-                                PRDirective::parse(&comment.body),
-                                Some(PRDirective::Retry)
-                            ) && self.is_authorized_github_comment(repo, issue.number, comment)
+                            if matches!(PRDirective::parse(&comment.body), Some(PRDirective::Retry))
+                                && self.is_authorized_github_comment(repo, issue.number, comment)
                             {
-                                let _ = client
-                                    .add_comment_reaction(repo, comment.id, "eyes")
-                                    .await;
+                                let _ = client.add_comment_reaction(repo, comment.id, "eyes").await;
                                 self.cursor_store
                                     .mark_event_processed(&cursor_key, &retry_hash)
                                     .await?;
