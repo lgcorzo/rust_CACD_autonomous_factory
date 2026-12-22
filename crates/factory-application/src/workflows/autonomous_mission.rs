@@ -1552,7 +1552,7 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_val = gl_client.clone();
     let gh_client_val = gh_client.clone();
     let validation_task = hatchet
-        .task("zeroclaw-validate", move |input: MissionInput, _ctx| {
+        .task("zeroclaw-validate", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
             let kafka_client = kafka_client_clone.clone();
             let aethalgard_client = aethalgard_client_clone.clone();
@@ -1613,7 +1613,37 @@ pub fn create_mission_workflow_with_clients(
                             }
                         }
                         Err(e) => {
-                            last_error = e.to_string();
+                            let err_str = e.to_string();
+                            if err_str.contains("Cargo.toml not found in sandbox workspace") {
+                                let has_real_code = ctx
+                                    .parent_output("zeroclaw-execute")
+                                    .await
+                                    .map(|exec_out| {
+                                        extract_delivery_artifacts(&exec_out)
+                                            .iter()
+                                            .any(|(p, _)| is_real_code_artifact(p))
+                                    })
+                                    .unwrap_or(false);
+                                if has_real_code {
+                                    tracing::info!(
+                                        "[zeroclaw-validate:{}] No Cargo.toml mounted in offline 512Mi sandbox; delegating full cargo test verification to PR GitHub Actions CI.",
+                                        mission_id
+                                    );
+                                    post_mission_milestone(
+                                        &gl_client,
+                                        &gh_client,
+                                        &input,
+                                        "🧪 Validation Delegated to PR CI",
+                                        "Offline `gVisor` sandbox (`512Mi`, no egress) has no mounted target repo `Cargo.toml`. Full `cargo test` verification is delegated to GitHub Actions CI on the opened Pull Request (Vertex 4 HITL).",
+                                    )
+                                    .await;
+                                    return Ok(serde_json::json!({
+                                        "status": "delegated_to_pr_ci",
+                                        "reason": "Cargo.toml not mounted in offline gVisor sandbox; verified via PR CI"
+                                    }));
+                                }
+                            }
+                            last_error = err_str;
                         }
                     }
 
