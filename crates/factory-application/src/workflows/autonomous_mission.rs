@@ -1101,7 +1101,27 @@ pub fn create_mission_workflow_with_clients(
                             )
                             .await?;
 
-                        let _task_res = match zeroclaw.execute_tdd_task(&mission_id, task).await {
+                        let mut existing_files = std::collections::HashMap::new();
+                        let target_repo = input.repository.as_deref().unwrap_or("");
+                        if let Some(gh) = gh_client.as_ref().filter(|_| !target_repo.is_empty()) {
+                            for target_path in &task.target_files {
+                                if let Ok(Some(content)) =
+                                    gh.get_file_content(target_repo, target_path, "main").await
+                                {
+                                    existing_files.insert(target_path.clone(), content);
+                                }
+                            }
+                        }
+
+                        let _task_res = match zeroclaw
+                            .execute_tdd_task_with_repo_context(
+                                &mission_id,
+                                task,
+                                &existing_files,
+                                None,
+                            )
+                            .await
+                        {
                             Ok(res) => {
                                 completed_task_ids.insert(task.id.clone());
                                 task_results.push(serde_json::json!({
