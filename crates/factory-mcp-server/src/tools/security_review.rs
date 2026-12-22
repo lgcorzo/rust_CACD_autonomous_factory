@@ -104,6 +104,25 @@ impl SecurityReviewTool {
         (score, findings)
     }
 
+    fn strip_json_code_fence(raw: &str) -> &str {
+        let trimmed = raw.trim();
+        let Some(rest) = trimmed.strip_prefix("```") else {
+            return trimmed;
+        };
+        let without_lang = if let Some(after_tag) = rest.strip_prefix("json") {
+            after_tag
+        } else if let Some(after_tag) = rest.strip_prefix("JSON") {
+            after_tag
+        } else {
+            rest
+        };
+        without_lang
+            .trim_start()
+            .strip_suffix("```")
+            .map(str::trim)
+            .unwrap_or(trimmed)
+    }
+
     fn build_response(
         state: SecurityAnalysisState,
         score: Option<f64>,
@@ -282,7 +301,8 @@ impl Tool for SecurityReviewTool {
             ));
         };
 
-        let parsed: Value = match serde_json::from_str(raw_text) {
+        let json_text = Self::strip_json_code_fence(raw_text);
+        let parsed: Value = match serde_json::from_str(json_text) {
             Ok(val) => val,
             Err(_) => {
                 findings.push("LiteLLM SAST returned malformed JSON".to_string());
@@ -631,5 +651,49 @@ mod tests {
         let val = parse_res(&fail);
         assert_eq!(val["state"], "REJECTED");
         assert!(val["score"].as_f64().unwrap() < 8.0);
+    }
+
+    #[tokio::test]
+    async fn test_security_review_accepts_markdown_fenced_json() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(chat_envelope(
+                "```json\n{\n  \"score\": 10.0,\n  \"status\": \"approved\",\n  \"findings\": []\n}\n```\n",
+            )))
+            .mount(&server)
+            .await;
+
+        let tool = SecurityReviewTool::with_endpoint_and_timeout(
+            server.uri(),
+            "sk-test".to_string(),
+            "gemini-3.8-flash-low".to_string(),
+            Duration::from_secs(2),
+        );
+        let res = tool
+            .call(json!({ "diff": "Add unit tests for handlers" }))
+            .await
+            .unwrap();
+        assert!(!res.is_error);
+        let val = parse_res(&res);
+        assert_eq!(val["state"], "APPROVED");
+        assert_eq!(val["approved"], true);
+        assert_eq!(val["evaluation_mode"], "llm_plus_heuristic");
+    }
+
+    #[test]
+    fn test_strip_json_code_fence() {
+        assert_eq!(
+            SecurityReviewTool::strip_json_code_fence("{\"score\": 9.0}"),
+            "{\"score\": 9.0}"
+        );
+        assert_eq!(
+            SecurityReviewTool::strip_json_code_fence("```json\n{\"score\": 10.0}\n```"),
+            "{\"score\": 10.0}"
+        );
+        assert_eq!(
+            SecurityReviewTool::strip_json_code_fence("```\n{\"score\": 8.5}\n```"),
+            "{\"score\": 8.5}"
+        );
     }
 }
