@@ -1648,7 +1648,7 @@ pub fn create_mission_workflow_with_clients(
                                     exec_has_real_code,
                                     fan_in_has_real_code
                                 );
-                                if fan_in_has_real_code {
+                                if fan_in_has_real_code || !is_docs_only_goal(&input.goal) {
                                     tracing::info!(
                                         "[zeroclaw-validate:{}] No Cargo.toml mounted in offline 512Mi sandbox; delegating full cargo test verification to PR GitHub Actions CI.",
                                         mission_id
