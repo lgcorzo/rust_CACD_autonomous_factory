@@ -251,6 +251,8 @@ impl HttpGithubClient {
             api_token,
             client: reqwest::Client::builder()
                 .user_agent("dark-gravity-factory/1.0")
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(30))
                 .build()
                 .unwrap_or_default(),
         }
