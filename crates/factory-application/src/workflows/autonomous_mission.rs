@@ -1908,10 +1908,13 @@ pub fn create_mission_workflow_with_clients(
                                 }
 
                                 let mut committed_evidence = false;
+                                let mut committed_real_code = false;
                                 if let Ok(exec_out) = ctx.parent_output("zeroclaw-execute").await {
                                     for (p, c) in extract_delivery_artifacts(&exec_out) {
                                         if p.starts_with("evidence/missions/") {
                                             committed_evidence = true;
+                                        } else if is_real_code_artifact(&p) {
+                                            committed_real_code = true;
                                         }
                                         if let Err(e) = gh
                                             .commit_file(
@@ -1956,6 +1959,25 @@ pub fn create_mission_workflow_with_clients(
                                             }
                                         }
                                     }
+                                }
+
+                                if !committed_real_code && !is_docs_only_goal(&input.goal) {
+                                    let msg = "No source or test code changes were produced by `zeroclaw-execute`. Refusing to open a placeholder PR with only `evidence/missions/*.md` (fail-honest delivery gate).";
+                                    tracing::warn!("[factory-deliver:{}] {}", mission_id, msg);
+                                    post_mission_milestone(
+                                        &gl_client,
+                                        &gh_client,
+                                        &input,
+                                        "⚠️ Delivery Blocked — No Code Changes",
+                                        msg,
+                                    )
+                                    .await;
+                                    return Ok(MissionOutput {
+                                        mission_id: mission_id.clone(),
+                                        status: "incomplete".to_string(),
+                                        summary: msg.to_string(),
+                                        pr_url: None,
+                                    });
                                 }
 
                                 if !committed_evidence {
@@ -2292,6 +2314,23 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn test_honest_delivery_gate_helpers() {
+        assert!(!is_real_code_artifact("evidence/missions/m1.md"));
+        assert!(!is_real_code_artifact("openwiki/AST_Architecture.md"));
+        assert!(!is_real_code_artifact(".specify/integration.json"));
+        assert!(is_real_code_artifact("src/interface/http/handlers.rs"));
+        assert!(is_real_code_artifact("tests/handlers_test.rs"));
+
+        assert!(!is_docs_only_goal(
+            "Add unit tests for HTTP handlers in src/interface/http/handlers.rs"
+        ));
+        assert!(is_docs_only_goal(
+            "Ejecutar simulacro completo de pruebas funcionales Dark Gravity en Kubernetes"
+        ));
+        assert!(is_docs_only_goal("Update README documentation"));
+    }
 }
 
 fn extract_delivery_artifacts(exec_out: &serde_json::Value) -> Vec<(String, String)> {
@@ -2308,4 +2347,31 @@ fn extract_delivery_artifacts(exec_out: &serde_json::Value) -> Vec<(String, Stri
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn is_real_code_artifact(path: &str) -> bool {
+    let p = path.trim().trim_start_matches("./");
+    !p.is_empty()
+        && !p.starts_with("evidence/missions/")
+        && !p.starts_with("openwiki/")
+        && !p.starts_with(".specify/")
+}
+
+fn is_docs_only_goal(goal: &str) -> bool {
+    let g = goal.to_lowercase();
+    let mentions_docs = g.contains("documentation")
+        || g.contains("readme")
+        || g.contains("openwiki")
+        || g.contains("docs only")
+        || g.contains("evidence only")
+        || g.contains("simulacro");
+    let mentions_code = g.contains("unit test")
+        || g.contains("src/")
+        || g.contains("fix ")
+        || g.contains("bug")
+        || g.contains("implement")
+        || g.contains("refactor")
+        || g.contains("endpoint")
+        || g.contains("handler");
+    mentions_docs && !mentions_code
 }
