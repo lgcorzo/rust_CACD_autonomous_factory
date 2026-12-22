@@ -1356,7 +1356,10 @@ pub fn create_mission_workflow_with_clients(
 
                 let mut all_artifacts: Vec<serde_json::Value> = Vec::new();
                 for tr in &task_results {
-                    if let Some(arr) = tr["output"]["artifacts"].as_array() {
+                    if let Some(arr) = tr["output"]["artifacts"]
+                        .as_array()
+                        .or_else(|| tr["artifacts"].as_array())
+                    {
                         all_artifacts.extend(arr.iter().cloned());
                     }
                 }
