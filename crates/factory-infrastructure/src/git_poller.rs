@@ -110,12 +110,57 @@ impl GitPlatformPoller {
 
             for issue in issues {
                 let event_hash = format!("issue:{}:{}:{}", repo, issue.id, issue.number);
-                if self
+                let already_processed = self
                     .cursor_store
                     .is_event_processed(&cursor_key, &event_hash)
-                    .await?
-                {
-                    continue;
+                    .await?;
+                if already_processed {
+                    // Check for authorized `@dark-gravity /retry` directive on issue comments
+                    let mut retry_triggered = false;
+                    if let Ok(comments) = client
+                        .list_pull_request_comments(repo, issue.number, since)
+                        .await
+                    {
+                        for comment in &comments {
+                            if let Some(bot) = &self.bot_username {
+                                if comment.user.login.eq_ignore_ascii_case(bot) {
+                                    continue;
+                                }
+                            }
+                            let retry_hash =
+                                format!("issue_retry:{}:{}:{}", repo, issue.number, comment.id);
+                            if self
+                                .cursor_store
+                                .is_event_processed(&cursor_key, &retry_hash)
+                                .await?
+                            {
+                                continue;
+                            }
+                            if matches!(
+                                PRDirective::parse(&comment.body),
+                                Some(PRDirective::Retry)
+                            ) && self.is_authorized_github_comment(repo, issue.number, comment)
+                            {
+                                let _ = client
+                                    .add_comment_reaction(repo, comment.id, "eyes")
+                                    .await;
+                                self.cursor_store
+                                    .mark_event_processed(&cursor_key, &retry_hash)
+                                    .await?;
+                                tracing::info!(
+                                    repo = %repo,
+                                    issue_number = issue.number,
+                                    comment_id = comment.id,
+                                    "Re-queueing GitHub issue mission via @dark-gravity /retry directive"
+                                );
+                                retry_triggered = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !retry_triggered {
+                        continue;
+                    }
                 }
 
                 let body = issue.body.unwrap_or_default();

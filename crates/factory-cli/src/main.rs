@@ -394,8 +394,24 @@ async fn main() -> anyhow::Result<()> {
             let mut indexed_main_shas: std::collections::HashMap<String, String> =
                 std::collections::HashMap::new();
 
+            let cycle_timeout = std::time::Duration::from_secs(120);
             loop {
-                let stats = daemon.poll_once(&gh_repos_list, &gl_projects_list).await;
+                let stats = match tokio::time::timeout(
+                    cycle_timeout,
+                    daemon.poll_once(&gh_repos_list, &gl_projects_list),
+                )
+                .await
+                {
+                    Ok(s) => s,
+                    Err(_) => {
+                        tracing::error!(
+                            "Poller cycle watchdog timed out after {}s; continuing to next interval",
+                            cycle_timeout.as_secs()
+                        );
+                        tokio::time::sleep(std::time::Duration::from_secs(interval_secs)).await;
+                        continue;
+                    }
+                };
                 if stats.issues_ingested > 0
                     || stats.directives_processed > 0
                     || stats.pipelines_remediated > 0
