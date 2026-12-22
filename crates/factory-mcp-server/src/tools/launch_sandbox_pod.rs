@@ -251,9 +251,9 @@ pub fn sanitize_executable_code(code: &str, language: &str) -> String {
                 || extracted.starts_with("cargo \"test\"")
                 || extracted == "cargo"
             {
-                // If running cargo test in an empty container, bootstrap a minimal Cargo package in /tmp if Cargo.toml is absent
+                // Fail honestly when no Cargo.toml is present instead of fabricating a dummy sandbox_workspace crate
                 format!(
-                    "if [ ! -f Cargo.toml ]; then cd /tmp && ([ -f Cargo.toml ] || cargo init --lib --name sandbox_workspace --vcs none >/dev/null 2>&1) && cargo test; else {}; fi",
+                    "if [ ! -f Cargo.toml ]; then echo 'ERROR: Cargo.toml not found in sandbox workspace; refusing to run dummy sandbox_workspace cargo test' >&2; exit 1; else {}; fi",
                     extracted
                 )
             } else {
@@ -587,5 +587,13 @@ mod tests {
         let md = "```python\nprint('inside fence')\n```";
         let sanitized = sanitize_executable_code(md, "python");
         assert_eq!(sanitized, "print('inside fence')");
+    }
+
+    #[test]
+    fn test_sanitize_rust_cargo_test_refuses_dummy_workspace() {
+        let sanitized = sanitize_executable_code("cargo test", "rust");
+        assert!(!sanitized.contains("cargo init"));
+        assert!(sanitized.contains("Cargo.toml not found"));
+        assert!(sanitized.contains("exit 1"));
     }
 }
