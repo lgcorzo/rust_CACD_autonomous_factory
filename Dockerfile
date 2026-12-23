@@ -23,6 +23,19 @@ RUN apt-get update && apt-get install -y \
 # factory-cli. Without this feature, the poller silently uses mock Kafka.
 RUN cargo build --release --workspace --features factory-cli/production,factory-mcp-server/production
 
+# Stage 1b: Build deepwiki-rs (headless AST index & context slicer)
+FROM rust:1.94-slim-bookworm AS deepwiki-builder
+RUN apt-get update && apt-get install -y \
+    pkg-config \
+    libssl-dev \
+    build-essential \
+    cmake \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 https://github.com/lgcorzo/deepwiki-rs.git /usr/src/deepwiki-rs \
+    && cd /usr/src/deepwiki-rs \
+    && cargo build --release
+
 # Stage 2: Final runtime image
 FROM debian:bookworm-slim
 
@@ -44,6 +57,7 @@ COPY --from=builder /usr/src/app/target/release/factory-cli .
 COPY --from=builder /usr/src/app/target/release/factory-mcp-server .
 COPY --from=builder /usr/src/app/target/release/trigger_mission .
 COPY --from=builder /usr/src/app/target/release/trigger_deep_search .
+COPY --from=deepwiki-builder /usr/src/deepwiki-rs/target/release/deepwiki-rs .
 
 # Default command
 CMD ["./factory-cli"]
