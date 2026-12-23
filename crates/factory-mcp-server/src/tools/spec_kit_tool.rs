@@ -187,11 +187,10 @@ impl SpecProvider for CliSpecProvider {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    tracing::warn!(
-                        "SpecKit CLI not found at '{}'. Falling back to mock spec provider.",
+                    anyhow::bail!(
+                        "SpecKit CLI not found at '{}'; refusing silent mock fallback in production",
                         self.cli_path
                     );
-                    return self.fallback.invoke(command, args).await;
                 }
                 Err(e) => {
                     anyhow::bail!("Failed to execute SpecKit CLI init: {}", e);
@@ -214,21 +213,18 @@ impl SpecProvider for CliSpecProvider {
                     Ok(stdout)
                 } else {
                     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-                    // If command is not a direct subcommand of specify CLI, let fallback provider generate artifacts
-                    tracing::warn!(
-                        "SpecKit CLI command '{}' exited with: {}. Generating phase artifacts via provider fallback.",
+                    anyhow::bail!(
+                        "SpecKit CLI command '{}' exited with error (refusing silent mock fallback): {}",
                         command_str,
                         stderr
                     );
-                    self.fallback.invoke(command, args).await
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                tracing::warn!(
-                    "SpecKit CLI not found at '{}'. Falling back to mock spec provider.",
+                anyhow::bail!(
+                    "SpecKit CLI not found at '{}'; refusing silent mock fallback in production",
                     self.cli_path
                 );
-                self.fallback.invoke(command, args).await
             }
             Err(e) => {
                 anyhow::bail!("Failed to execute SpecKit CLI: {}", e);
