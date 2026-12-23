@@ -264,6 +264,50 @@ impl ZeroClawAgent {
         trimmed.to_string()
     }
 
+    fn extract_deepwiki_slice(mission_id: &str, file_path: &str, content: &str) -> Option<String> {
+        let tmp_root =
+            std::env::temp_dir().join(format!("deepwiki-{}-{}", mission_id, std::process::id()));
+        let full_path = tmp_root.join(file_path.trim_start_matches("./"));
+        if let Some(parent) = full_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if std::fs::write(&full_path, content).is_err() {
+            return None;
+        }
+        let bin = if std::path::Path::new("/usr/local/bin/deepwiki-rs").exists() {
+            "/usr/local/bin/deepwiki-rs"
+        } else {
+            "deepwiki-rs"
+        };
+        let out = std::process::Command::new(bin)
+            .args([
+                "context",
+                "--repo",
+                &tmp_root.to_string_lossy(),
+                "--target",
+                file_path,
+                "--max-chars",
+                "6000",
+            ])
+            .output()
+            .ok();
+        let _ = std::fs::remove_dir_all(&tmp_root);
+        let output = out?;
+        if !output.status.success() {
+            return None;
+        }
+        let json: Value = serde_json::from_slice(&output.stdout).ok()?;
+        let approx_tokens = json["approx_tokens"].as_u64().unwrap_or(0);
+        let slice = json["markdown_slice"].as_str()?.to_string();
+        tracing::info!(
+            "[ZeroClawAgent:{}] deepwiki-rs AST slice extracted for {} (~{} tokens)",
+            mission_id,
+            file_path,
+            approx_tokens
+        );
+        Some(slice)
+    }
+
     async fn synthesize_code_with_llm(
         mission_id: &str,
         task: &factory_core::SddTaskItem,
@@ -289,6 +333,12 @@ impl ZeroClawAgent {
                 id = task.id,
                 desc = task.description
             ),
+        };
+        let user_prompt = match existing_content
+            .and_then(|c| Self::extract_deepwiki_slice(mission_id, file_path, c))
+        {
+            Some(slice) => format!("{slice}\n\n{user_prompt}"),
+            None => user_prompt,
         };
 
         let url = format!("{}/chat/completions", api_base.trim_end_matches('/'));
