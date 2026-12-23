@@ -146,21 +146,17 @@ impl SpecProvider for MockSpecProvider {
 #[derive(Debug, Clone)]
 pub struct CliSpecProvider {
     cli_path: String,
-    fallback: MockSpecProvider,
 }
 
 impl CliSpecProvider {
     pub fn new(cli_path: String) -> Self {
-        Self {
-            cli_path,
-            fallback: MockSpecProvider::default(),
-        }
+        Self { cli_path }
     }
 }
 
 #[async_trait]
 impl SpecProvider for CliSpecProvider {
-    async fn invoke(&self, command: SpecKitCommand, args: Vec<String>) -> anyhow::Result<String> {
+    async fn invoke(&self, command: SpecKitCommand, _args: Vec<String>) -> anyhow::Result<String> {
         let command_str = serde_json::to_string(&command)?
             .trim_matches('"')
             .to_string();
