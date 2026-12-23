@@ -49,7 +49,12 @@ impl SecurityReviewTool {
         let api_base = env::var("LITELLM_API_BASE")
             .unwrap_or_else(|_| "http://litellm.llm-apps.svc.cluster.local:4000".to_string());
         let api_key = env::var("LITELLM_API_KEY").unwrap_or_else(|_| "sk-dummy".to_string());
-        Self::with_endpoint_and_timeout(api_base, api_key, model, Duration::from_secs(15))
+        let timeout_secs = env::var("SAST_TIMEOUT_SECS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+            .unwrap_or(60);
+        Self::with_endpoint_and_timeout(api_base, api_key, model, Duration::from_secs(timeout_secs))
     }
 
     pub fn with_endpoint_and_timeout(
