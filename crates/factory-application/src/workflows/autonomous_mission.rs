@@ -1411,6 +1411,7 @@ pub fn create_mission_workflow_with_clients(
             })
         })
         .execution_timeout(std::time::Duration::from_secs(1800))
+        .retries(2)
         .build()
         .unwrap()
         .add_parent(&plan_task);
@@ -1885,6 +1886,7 @@ pub fn create_mission_workflow_with_clients(
             })
         })
         .execution_timeout(std::time::Duration::from_secs(1800))
+        .retries(2)
         .build()
         .unwrap()
         .add_parent(&validation_task);
