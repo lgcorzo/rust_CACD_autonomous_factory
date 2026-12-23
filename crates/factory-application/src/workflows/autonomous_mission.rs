@@ -845,6 +845,10 @@ pub fn create_mission_workflow_with_clients(
     let aethalgard_client: Arc<dyn AethalgardClient> =
         Arc::new(HttpAethalgardClient::new(aethalgard_webhook_url));
 
+    let mission_artifacts: Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, Vec<(String, String)>>>,
+    > = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+
     // 1. Planning Phase (Rustant)
     let mcp_client_clone = mcp_client.clone();
     let r2r_client_clone = r2r_client.clone();
@@ -967,6 +971,7 @@ pub fn create_mission_workflow_with_clients(
     let aethalgard_client_clone = aethalgard_client.clone();
     let gl_client_code = gl_client.clone();
     let gh_client_code = gh_client.clone();
+    let mission_artifacts_code = mission_artifacts.clone();
     let code_task = hatchet
         .task("zeroclaw-execute", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
@@ -974,6 +979,7 @@ pub fn create_mission_workflow_with_clients(
             let aethalgard_client = aethalgard_client_clone.clone();
             let gl_client = gl_client_code.clone();
             let gh_client = gh_client_code.clone();
+            let mission_artifacts = mission_artifacts_code.clone();
             let mission_id = input
                 .mission_id
                 .clone()
@@ -1384,7 +1390,7 @@ pub fn create_mission_workflow_with_clients(
                     all_artifacts.len()
                 );
 
-                Ok(serde_json::json!({
+                let result_val = serde_json::json!({
                     "status": "completed",
                     "swarm_mode": swarm_mode,
                     "parallel_lanes": parallel_lanes_peak,
@@ -1392,7 +1398,16 @@ pub fn create_mission_workflow_with_clients(
                     "total_tasks": sdd_tasks.len(),
                     "tasks": task_results,
                     "artifacts": all_artifacts,
-                }))
+                });
+                let extracted_for_cache = extract_delivery_artifacts(&result_val);
+                if !extracted_for_cache.is_empty() {
+                    mission_artifacts
+                        .write()
+                        .await
+                        .insert(mission_id.clone(), extracted_for_cache);
+                }
+
+                Ok(result_val)
             })
         })
         .execution_timeout(std::time::Duration::from_secs(1800))
@@ -1429,10 +1444,13 @@ pub fn create_mission_workflow_with_clients(
                     .and_then(|v| serde_json::from_value(v.clone()).ok())
                     .unwrap_or_default();
 
+                let code_artifacts = extract_delivery_artifacts(&code_out);
                 if !swarm_mode || lane_outputs.is_empty() {
                     return Ok(serde_json::json!({
                         "status": "sequential_passthrough",
                         "swarm_mode": false,
+                        "artifacts": code_out["artifacts"],
+                        "artifact_count": code_artifacts.len(),
                         "merged_lanes": [],
                         "ast_conflicts": [],
                     }));
@@ -1877,12 +1895,14 @@ pub fn create_mission_workflow_with_clients(
     let r2r_client_clone_deliver = r2r_client.clone();
     let gl_client_deliv = gl_client.clone();
     let gh_client_deliv = gh_client.clone();
+    let mission_artifacts_deliv = mission_artifacts.clone();
     let delivery_task = hatchet
         .task("factory-deliver", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
             let kafka_client = kafka_client_clone.clone();
             let gl_client = gl_client_deliv.clone();
             let gh_client = gh_client_deliv.clone();
+            let mission_artifacts = mission_artifacts_deliv.clone();
             let mission_id = input
                 .mission_id
                 .clone()
@@ -2006,20 +2026,46 @@ pub fn create_mission_workflow_with_clients(
 
                                 let mut committed_evidence = false;
                                 let mut committed_real_code = false;
-                                match ctx.parent_output("zeroclaw-execute").await {
+                                let delivery_arts = match ctx.parent_output("zeroclaw-execute").await {
                                     Ok(exec_out) => {
                                         let exec_keys: Vec<&str> = exec_out
                                             .as_object()
                                             .map(|m| m.keys().map(|k| k.as_str()).collect())
                                             .unwrap_or_default();
-                                        let delivery_arts = extract_delivery_artifacts(&exec_out);
+                                        let arts = extract_delivery_artifacts(&exec_out);
                                         tracing::info!(
                                             "[factory-deliver:{}] exec_out_keys={:?} delivery_arts={}",
                                             mission_id,
                                             exec_keys,
-                                            delivery_arts.len()
+                                            arts.len()
                                         );
-                                        for (p, c) in delivery_arts {
+                                        arts
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "[factory-deliver:{}] parent_output(zeroclaw-execute) failed: {}; checking in-process artifact cache",
+                                            mission_id,
+                                            e
+                                        );
+                                        Vec::new()
+                                    }
+                                };
+                                let delivery_arts = if !delivery_arts.is_empty() {
+                                    delivery_arts
+                                } else {
+                                    let cached = mission_artifacts
+                                        .write()
+                                        .await
+                                        .remove(&mission_id)
+                                        .unwrap_or_default();
+                                    tracing::info!(
+                                        "[factory-deliver:{}] loaded {} artifact(s) from in-process cache",
+                                        mission_id,
+                                        cached.len()
+                                    );
+                                    cached
+                                };
+                                for (p, c) in delivery_arts {
                                         if p.starts_with("evidence/missions/") {
                                             committed_evidence = true;
                                         } else if is_real_code_artifact(&p) {
@@ -2067,15 +2113,6 @@ pub fn create_mission_workflow_with_clients(
                                                 let _ = ctx.log(&format!("Artifact index_code warning: {}", e)).await;
                                             }
                                         }
-                                    }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            "[factory-deliver:{}] parent_output(zeroclaw-execute) failed: {}",
-                                            mission_id,
-                                            e
-                                        );
-                                    }
                                 }
 
                                 if !committed_real_code && !is_docs_only_goal(&input.goal) {
