@@ -1356,13 +1356,33 @@ pub fn create_mission_workflow_with_clients(
 
                 let mut all_artifacts: Vec<serde_json::Value> = Vec::new();
                 for tr in &task_results {
+                    let tr_keys: Vec<&str> = tr
+                        .as_object()
+                        .map(|m| m.keys().map(|k| k.as_str()).collect())
+                        .unwrap_or_default();
+                    let out_keys: Vec<&str> = tr["output"]
+                        .as_object()
+                        .map(|m| m.keys().map(|k| k.as_str()).collect())
+                        .unwrap_or_default();
                     if let Some(arr) = tr["output"]["artifacts"]
                         .as_array()
                         .or_else(|| tr["artifacts"].as_array())
                     {
                         all_artifacts.extend(arr.iter().cloned());
                     }
+                    tracing::info!(
+                        "[zeroclaw-execute:{}] tr_keys={:?} out_keys={:?} collected_artifacts_so_far={}",
+                        mission_id,
+                        tr_keys,
+                        out_keys,
+                        all_artifacts.len()
+                    );
                 }
+                tracing::info!(
+                    "[zeroclaw-execute:{}] returning {} artifact(s)",
+                    mission_id,
+                    all_artifacts.len()
+                );
 
                 Ok(serde_json::json!({
                     "status": "completed",
@@ -1986,8 +2006,20 @@ pub fn create_mission_workflow_with_clients(
 
                                 let mut committed_evidence = false;
                                 let mut committed_real_code = false;
-                                if let Ok(exec_out) = ctx.parent_output("zeroclaw-execute").await {
-                                    for (p, c) in extract_delivery_artifacts(&exec_out) {
+                                match ctx.parent_output("zeroclaw-execute").await {
+                                    Ok(exec_out) => {
+                                        let exec_keys: Vec<&str> = exec_out
+                                            .as_object()
+                                            .map(|m| m.keys().map(|k| k.as_str()).collect())
+                                            .unwrap_or_default();
+                                        let delivery_arts = extract_delivery_artifacts(&exec_out);
+                                        tracing::info!(
+                                            "[factory-deliver:{}] exec_out_keys={:?} delivery_arts={}",
+                                            mission_id,
+                                            exec_keys,
+                                            delivery_arts.len()
+                                        );
+                                        for (p, c) in delivery_arts {
                                         if p.starts_with("evidence/missions/") {
                                             committed_evidence = true;
                                         } else if is_real_code_artifact(&p) {
@@ -2035,6 +2067,14 @@ pub fn create_mission_workflow_with_clients(
                                                 let _ = ctx.log(&format!("Artifact index_code warning: {}", e)).await;
                                             }
                                         }
+                                    }
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            "[factory-deliver:{}] parent_output(zeroclaw-execute) failed: {}",
+                                            mission_id,
+                                            e
+                                        );
                                     }
                                 }
 
