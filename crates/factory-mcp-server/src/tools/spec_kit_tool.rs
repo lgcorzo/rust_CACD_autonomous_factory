@@ -198,12 +198,10 @@ impl SpecProvider for CliSpecProvider {
             }
         }
 
-        // For other phases (specify, plan, execute, etc.), invoke CLI or execute corresponding workflow
+        // invoke real `specify artifact list --json` (the installed specify-cli does not expose
+        // top-level specify/plan/execute/verify/git-commit subcommands).
         let mut cmd = tokio::process::Command::new(&self.cli_path);
-        cmd.arg(&command_str);
-        for arg in &args {
-            cmd.arg(arg);
-        }
+        cmd.arg("artifact").arg("list").arg("--json");
         cmd.current_dir(&base_dir);
 
         match cmd.output().await {
