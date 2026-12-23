@@ -2509,6 +2509,7 @@ fn is_real_code_artifact(path: &str) -> bool {
         && !p.starts_with("evidence/missions/")
         && !p.starts_with("openwiki/")
         && !p.starts_with(".specify/")
+        && !p.eq_ignore_ascii_case("SECURITY.md")
 }
 
 fn is_docs_only_goal(goal: &str) -> bool {
