@@ -264,6 +264,26 @@ impl ZeroClawAgent {
         trimmed.to_string()
     }
 
+    /// True when the task only asks for tests and forbids touching production code.
+    fn is_tests_only_goal(description: &str) -> bool {
+        let d = description.to_lowercase();
+        d.contains("test")
+            && (d.contains("do not modify production")
+                || d.contains("without modifying production")
+                || d.contains("tests only"))
+    }
+
+    /// Returns the trailing `#[cfg(test)]` block from model output, if present.
+    fn extract_cfg_test_block(content: &str) -> Option<String> {
+        let idx = content.find("#[cfg(test)]")?;
+        let block = content[idx..].trim_end();
+        if block.contains("mod ") && block.contains("#[test]") {
+            Some(block.to_string())
+        } else {
+            None
+        }
+    }
+
     fn extract_deepwiki_slice(mission_id: &str, file_path: &str, content: &str) -> Option<String> {
         let tmp_root =
             std::env::temp_dir().join(format!("deepwiki-{}-{}", mission_id, std::process::id()));
@@ -292,8 +312,20 @@ impl ZeroClawAgent {
             .output()
             .ok();
         let _ = std::fs::remove_dir_all(&tmp_root);
-        let output = out?;
+        let Some(output) = out else {
+            tracing::warn!(
+                "[ZeroClawAgent:{}] deepwiki-rs binary could not be executed; continuing without AST slice",
+                mission_id
+            );
+            return None;
+        };
         if !output.status.success() {
+            tracing::warn!(
+                "[ZeroClawAgent:{}] deepwiki-rs context failed for {}: {}",
+                mission_id,
+                file_path,
+                String::from_utf8_lossy(&output.stderr)
+            );
             return None;
         }
         let json: Value = serde_json::from_slice(&output.stdout).ok()?;
@@ -321,7 +353,14 @@ impl ZeroClawAgent {
         let model_cfg = factory_core::AgentModelConfig::load();
         let model = model_cfg.get_model("zeroclaw").to_string();
 
-        let system_prompt = "You are ZeroClawAgent, a senior software engineer in an autonomous CI/CD factory. Return ONLY the complete final file contents for the requested target file. Do not include commentary or explanations outside the code.";
+        let append_tests_only = file_path.ends_with(".rs")
+            && Self::is_tests_only_goal(&task.description)
+            && existing_content.is_some_and(|c| !c.contains("#[cfg(test)]"));
+        let system_prompt = if append_tests_only {
+            "You are ZeroClawAgent, a senior Rust engineer in an autonomous CI/CD factory. Return ONLY a single new `#[cfg(test)] mod tests { ... }` block containing the requested unit tests, using only crates already imported by the file or in the standard library plus `super::*`. Do NOT repeat or modify any existing code. No commentary."
+        } else {
+            "You are ZeroClawAgent, a senior software engineer in an autonomous CI/CD factory. Return ONLY the complete final file contents for the requested target file. Do not include commentary or explanations outside the code."
+        };
         let user_prompt = match existing_content {
             Some(src) => format!(
                 "Mission: {mission_id}\nTask {id}: {desc}\nTarget file: {file_path}\n\nExisting file contents:\n```\n{src}\n```\n\nProduce the complete updated contents for `{file_path}` implementing the task while preserving existing behavior.",
@@ -376,6 +415,27 @@ impl ZeroClawAgent {
                 file_path
             );
         }
+
+        let content = if append_tests_only {
+            let block = Self::extract_cfg_test_block(&content).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "tests-only synthesis for '{}' did not return a #[cfg(test)] module",
+                    file_path
+                )
+            })?;
+            tracing::info!(
+                "[ZeroClawAgent:{}] tests-only goal: appending #[cfg(test)] module to {} (production code untouched)",
+                mission_id,
+                file_path
+            );
+            format!(
+                "{}\n\n{}",
+                existing_content.unwrap_or_default().trim_end(),
+                block
+            )
+        } else {
+            content
+        };
 
         Ok(json!({
             "path": file_path,
@@ -812,5 +872,30 @@ mod tests {
         assert!(!ZeroClawAgent::is_code_target_file(
             "evidence/missions/m1.md"
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests_only_goal_tests {
+    use super::ZeroClawAgent;
+
+    #[test]
+    fn detects_tests_only_goal() {
+        assert!(ZeroClawAgent::is_tests_only_goal(
+            "Add focused unit tests for X. Keep existing behavior unchanged; do not modify production logic."
+        ));
+        assert!(!ZeroClawAgent::is_tests_only_goal(
+            "Implement a new endpoint for listing models"
+        ));
+    }
+
+    #[test]
+    fn extracts_cfg_test_block_only() {
+        let raw =
+            "use foo;\nfn prod() {}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn ok() {}\n}\n";
+        let block = ZeroClawAgent::extract_cfg_test_block(raw).unwrap();
+        assert!(block.starts_with("#[cfg(test)]"));
+        assert!(!block.contains("fn prod"));
+        assert!(ZeroClawAgent::extract_cfg_test_block("fn prod() {}").is_none());
     }
 }
