@@ -424,8 +424,27 @@ impl ZeroClawAgent {
             .await?;
         let red_verified = !red_check["is_error"].as_bool().unwrap_or(false);
 
-        let mut artifacts: Vec<Value> = Vec::with_capacity(task.target_files.len());
-        for p in &task.target_files {
+        let mut effective_targets = task.target_files.clone();
+        if !effective_targets
+            .iter()
+            .any(|p| Self::is_code_target_file(p))
+        {
+            let extracted = crate::agents::rustant::RustantAgent::extract_target_files_from_goal(
+                &task.description,
+            );
+            if extracted.iter().any(|p| Self::is_code_target_file(p)) {
+                tracing::info!(
+                    "[ZeroClawAgent:{}] overriding fallback target_files {:?} with extracted code target(s) {:?}",
+                    mission_id,
+                    effective_targets,
+                    extracted
+                );
+                effective_targets = extracted;
+            }
+        }
+
+        let mut artifacts: Vec<Value> = Vec::with_capacity(effective_targets.len());
+        for p in &effective_targets {
             if Self::is_code_target_file(p) {
                 let existing = existing_files.get(p).map(String::as_str);
                 artifacts
