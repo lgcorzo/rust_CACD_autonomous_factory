@@ -367,26 +367,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cli_spec_provider_fallback() {
-        // Use a non-existent command to trigger fallback
+    async fn test_cli_spec_provider_fails_without_silent_fallback() {
+        // Use a non-existent command and verify CliSpecProvider fails loudly
         let provider = CliSpecProvider::new("non_existent_command_12345".to_string());
 
-        // It should fallback to MockSpecProvider and succeed
-        let unique_id = uuid::Uuid::new_v4().to_string();
-        let specs_dir = std::path::PathBuf::from(format!("target/test-specs-{}", unique_id));
-
-        // Replace the fallback provider with a custom specs_dir one
-        let mut provider_with_custom_fallback = provider.clone();
-        provider_with_custom_fallback.fallback = MockSpecProvider::new(specs_dir.clone());
-
-        let res = provider_with_custom_fallback
-            .invoke(SpecKitCommand::Specify, vec![])
-            .await;
-        assert!(res.is_ok());
-        assert!(specs_dir.join("spec.md").exists());
-
-        // Clean up specs_dir directory created by test
-        let _ = std::fs::remove_dir_all(&specs_dir);
+        let res = provider.invoke(SpecKitCommand::Specify, vec![]).await;
+        assert!(res.is_err());
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("refusing silent mock fallback"));
     }
 
     #[tokio::test]
