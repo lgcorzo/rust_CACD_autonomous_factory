@@ -845,9 +845,9 @@ pub fn create_mission_workflow_with_clients(
     let aethalgard_client: Arc<dyn AethalgardClient> =
         Arc::new(HttpAethalgardClient::new(aethalgard_webhook_url));
 
-    let mission_artifacts: Arc<
-        tokio::sync::RwLock<std::collections::HashMap<String, Vec<(String, String)>>>,
-    > = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+    type MissionArtifactsMap = std::collections::HashMap<String, Vec<(String, String)>>;
+    let mission_artifacts: Arc<tokio::sync::RwLock<MissionArtifactsMap>> =
+        Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
 
     // 1. Planning Phase (Rustant)
     let mcp_client_clone = mcp_client.clone();
