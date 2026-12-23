@@ -146,21 +146,17 @@ impl SpecProvider for MockSpecProvider {
 #[derive(Debug, Clone)]
 pub struct CliSpecProvider {
     cli_path: String,
-    fallback: MockSpecProvider,
 }
 
 impl CliSpecProvider {
     pub fn new(cli_path: String) -> Self {
-        Self {
-            cli_path,
-            fallback: MockSpecProvider::default(),
-        }
+        Self { cli_path }
     }
 }
 
 #[async_trait]
 impl SpecProvider for CliSpecProvider {
-    async fn invoke(&self, command: SpecKitCommand, args: Vec<String>) -> anyhow::Result<String> {
+    async fn invoke(&self, command: SpecKitCommand, _args: Vec<String>) -> anyhow::Result<String> {
         let command_str = serde_json::to_string(&command)?
             .trim_matches('"')
             .to_string();
@@ -187,11 +183,10 @@ impl SpecProvider for CliSpecProvider {
                     }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    tracing::warn!(
-                        "SpecKit CLI not found at '{}'. Falling back to mock spec provider.",
+                    anyhow::bail!(
+                        "SpecKit CLI not found at '{}'; refusing silent mock fallback in production",
                         self.cli_path
                     );
-                    return self.fallback.invoke(command, args).await;
                 }
                 Err(e) => {
                     anyhow::bail!("Failed to execute SpecKit CLI init: {}", e);
@@ -199,12 +194,10 @@ impl SpecProvider for CliSpecProvider {
             }
         }
 
-        // For other phases (specify, plan, execute, etc.), invoke CLI or execute corresponding workflow
+        // invoke real `specify artifact list --json` (the installed specify-cli does not expose
+        // top-level specify/plan/execute/verify/git-commit subcommands).
         let mut cmd = tokio::process::Command::new(&self.cli_path);
-        cmd.arg(&command_str);
-        for arg in &args {
-            cmd.arg(arg);
-        }
+        cmd.arg("artifact").arg("list").arg("--json");
         cmd.current_dir(&base_dir);
 
         match cmd.output().await {
@@ -214,21 +207,18 @@ impl SpecProvider for CliSpecProvider {
                     Ok(stdout)
                 } else {
                     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-                    // If command is not a direct subcommand of specify CLI, let fallback provider generate artifacts
-                    tracing::warn!(
-                        "SpecKit CLI command '{}' exited with: {}. Generating phase artifacts via provider fallback.",
+                    anyhow::bail!(
+                        "SpecKit CLI command '{}' exited with error (refusing silent mock fallback): {}",
                         command_str,
                         stderr
                     );
-                    self.fallback.invoke(command, args).await
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                tracing::warn!(
-                    "SpecKit CLI not found at '{}'. Falling back to mock spec provider.",
+                anyhow::bail!(
+                    "SpecKit CLI not found at '{}'; refusing silent mock fallback in production",
                     self.cli_path
                 );
-                self.fallback.invoke(command, args).await
             }
             Err(e) => {
                 anyhow::bail!("Failed to execute SpecKit CLI: {}", e);
@@ -377,26 +367,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cli_spec_provider_fallback() {
-        // Use a non-existent command to trigger fallback
+    async fn test_cli_spec_provider_fails_without_silent_fallback() {
+        // Use a non-existent command and verify CliSpecProvider fails loudly
         let provider = CliSpecProvider::new("non_existent_command_12345".to_string());
 
-        // It should fallback to MockSpecProvider and succeed
-        let unique_id = uuid::Uuid::new_v4().to_string();
-        let specs_dir = std::path::PathBuf::from(format!("target/test-specs-{}", unique_id));
-
-        // Replace the fallback provider with a custom specs_dir one
-        let mut provider_with_custom_fallback = provider.clone();
-        provider_with_custom_fallback.fallback = MockSpecProvider::new(specs_dir.clone());
-
-        let res = provider_with_custom_fallback
-            .invoke(SpecKitCommand::Specify, vec![])
-            .await;
-        assert!(res.is_ok());
-        assert!(specs_dir.join("spec.md").exists());
-
-        // Clean up specs_dir directory created by test
-        let _ = std::fs::remove_dir_all(&specs_dir);
+        let res = provider.invoke(SpecKitCommand::Specify, vec![]).await;
+        assert!(res.is_err());
+        let err = res.unwrap_err().to_string();
+        assert!(err.contains("refusing silent mock fallback"));
     }
 
     #[tokio::test]
