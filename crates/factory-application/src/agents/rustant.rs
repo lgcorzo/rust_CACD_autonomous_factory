@@ -67,7 +67,7 @@ impl RustantAgent {
         a2a_client.dispatch(&req).await
     }
 
-    fn extract_target_files_from_goal(goal: &str) -> Vec<String> {
+    pub(crate) fn extract_target_files_from_goal(goal: &str) -> Vec<String> {
         const EXTENSIONS: &[&str] = &[
             ".rs", ".py", ".ts", ".tsx", ".js", ".jsx", ".go", ".toml", ".yaml", ".yml",
         ];
