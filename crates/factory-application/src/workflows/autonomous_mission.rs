@@ -1846,14 +1846,16 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_rev = gl_client.clone();
     let gh_client_rev = gh_client.clone();
     let stop_store_rev = shared_stop_store.clone();
+    let mission_artifacts_rev = mission_artifacts.clone();
     let review_task = hatchet
-        .task("rustant-review", move |input: MissionInput, _ctx| {
+        .task("rustant-review", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
             let r2r_client = r2r_client_clone.clone();
             let kafka_client = kafka_client_clone.clone();
             let gl_client = gl_client_rev.clone();
             let gh_client = gh_client_rev.clone();
             let stop_store = stop_store_rev.clone();
+            let mission_artifacts = mission_artifacts_rev.clone();
             let mission_id = input
                 .mission_id
                 .clone()
@@ -1868,7 +1870,18 @@ pub fn create_mission_workflow_with_clients(
                 kafka_client
                     .publish_thought(&mission_id, "Starting security review phase...", "rustant")
                     .await?;
-                let review = rustant.review_mission(&mission_id, "mock diff").await?;
+                let review_diff = match ctx.parent_output("zeroclaw-execute").await {
+                    Ok(val) => serde_json::to_string(&val).unwrap_or_else(|_| val.to_string()),
+                    Err(_) => {
+                        let cached = mission_artifacts
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&mission_id).cloned())
+                            .unwrap_or_default();
+                        serde_json::to_string(&cached).unwrap_or_default()
+                    }
+                };
+                let review = rustant.review_mission(&mission_id, &review_diff).await?;
                 kafka_client
                     .publish_thought(&mission_id, "Review completed", "rustant")
                     .await?;
@@ -1912,7 +1925,18 @@ pub fn create_mission_workflow_with_clients(
 
             Box::pin(async move {
                 let rustant = RustantAgent::new(mcp_client.clone(), r2r_client_clone_deliver);
-                let review_res = rustant.review_mission(&mission_id, "mock diff").await?;
+                let review_diff = match ctx.parent_output("zeroclaw-execute").await {
+                    Ok(val) => serde_json::to_string(&val).unwrap_or_else(|_| val.to_string()),
+                    Err(_) => {
+                        let cached = mission_artifacts
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&mission_id).cloned())
+                            .unwrap_or_default();
+                        serde_json::to_string(&cached).unwrap_or_default()
+                    }
+                };
+                let review_res = rustant.review_mission(&mission_id, &review_diff).await?;
 
                 let mut is_approved = false;
                 #[allow(clippy::collapsible_if)]
