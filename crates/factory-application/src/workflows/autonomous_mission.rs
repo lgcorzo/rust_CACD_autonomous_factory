@@ -1875,8 +1875,9 @@ pub fn create_mission_workflow_with_clients(
                     Err(_) => {
                         let cached = mission_artifacts
                             .read()
-                            .ok()
-                            .and_then(|m| m.get(&mission_id).cloned())
+                            .await
+                            .get(&mission_id)
+                            .cloned()
                             .unwrap_or_default();
                         serde_json::to_string(&cached).unwrap_or_default()
                     }
@@ -1930,8 +1931,9 @@ pub fn create_mission_workflow_with_clients(
                     Err(_) => {
                         let cached = mission_artifacts
                             .read()
-                            .ok()
-                            .and_then(|m| m.get(&mission_id).cloned())
+                            .await
+                            .get(&mission_id)
+                            .cloned()
                             .unwrap_or_default();
                         serde_json::to_string(&cached).unwrap_or_default()
                     }
