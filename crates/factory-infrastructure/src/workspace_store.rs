@@ -78,9 +78,15 @@ impl WorkspaceStore {
         &self.bucket
     }
 
-    pub async fn put_mission_patch(&self, mission_id: &str, patch: &[u8]) -> anyhow::Result<String> {
+    pub async fn put_mission_patch(
+        &self,
+        mission_id: &str,
+        patch: &[u8],
+    ) -> anyhow::Result<String> {
         let key = WorkspaceKeyLayout::mission_patch(mission_id);
-        self.storage.put_object(&self.bucket, &key, patch.to_vec()).await?;
+        self.storage
+            .put_object(&self.bucket, &key, patch.to_vec())
+            .await?;
         Ok(key)
     }
 
