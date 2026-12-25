@@ -1306,25 +1306,25 @@ pub fn create_mission_workflow_with_clients(
                                 "[repo-fetch:{}] Failed to decompress cached AST: {e}; rebuilding",
                                 mission_id
                             );
-                            if let Ok(gp) = run_deepwiki_index(&repo_dir, false) {
-                                if let Ok(zst) = compress_file_zst(&gp) {
-                                    let (fc, sc) = parse_deepwiki_counts(&gp);
-                                    if let Ok(uploaded) = store
-                                        .put_ast_archive(
-                                            owner,
-                                            repo_name,
-                                            &base_sha,
-                                            Some(meta.latest_sha),
-                                            zst,
-                                            fc,
-                                            sc,
-                                            "deepwiki-rs",
-                                            &chrono::Utc::now().to_rfc3339(),
-                                        )
-                                        .await
-                                    {
-                                        ast_archive_key = uploaded.archive_key;
-                                    }
+                            if let Ok(gp) = run_deepwiki_index(&repo_dir, false)
+                                && let Ok(zst) = compress_file_zst(&gp)
+                            {
+                                let (fc, sc) = parse_deepwiki_counts(&gp);
+                                if let Ok(uploaded) = store
+                                    .put_ast_archive(
+                                        owner,
+                                        repo_name,
+                                        &base_sha,
+                                        Some(meta.latest_sha),
+                                        zst,
+                                        fc,
+                                        sc,
+                                        "deepwiki-rs",
+                                        &chrono::Utc::now().to_rfc3339(),
+                                    )
+                                    .await
+                                {
+                                    ast_archive_key = uploaded.archive_key;
                                 }
                             }
                         } else {
