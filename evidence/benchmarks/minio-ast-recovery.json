@@ -1,0 +1,54 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-2026-016",
+  "title": "Interrupted MinIO AST Upload & Corrupt Cache Recovery Verification",
+  "generated_at": "2026-12-25T22:42:40Z",
+  "mode": "cluster-minio",
+  "overall_passed": true,
+  "exit_code": 0,
+  "transport": "strict_tls",
+  "prefix_isolated": true,
+  "cleanup_executed": true,
+  "scenarios": [
+    {
+      "id": "F1",
+      "scenario": "interrupted_archive_upload_preserves_parent",
+      "passed": true,
+      "observed_state": "ok"
+    },
+    {
+      "id": "F2",
+      "scenario": "interrupted_pointer_commit_consistent_parent",
+      "passed": true,
+      "observed_state": "ok"
+    },
+    {
+      "id": "F3",
+      "scenario": "truncated_latest_json_fails_closed_and_recovers",
+      "passed": true,
+      "detected": "malformed_latest_json",
+      "recovered": "ok"
+    },
+    {
+      "id": "F4",
+      "scenario": "dangling_latest_pointer_fails_closed_and_recovers",
+      "passed": true,
+      "detected": "dangling_archive_key",
+      "recovered": "ok"
+    },
+    {
+      "id": "F5",
+      "scenario": "corrupt_sha256_and_truncated_zstd_recover_via_rebuild",
+      "passed": true,
+      "detected": [
+        "sha256_mismatch",
+        "invalid_zstd_magic"
+      ],
+      "recovered": "ok"
+    }
+  ],
+  "limitations": [
+    "Cluster MinIO verification uses an isolated scratch prefix (test-ast-recovery/<run-id>/) cleaned up immediately; production repos/ keys are never mutated.",
+    "Observed on the owner's single-node cluster MinIO instance when executed in cluster-minio mode."
+  ]
+}

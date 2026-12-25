@@ -4,6 +4,12 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub const DEFAULT_WORKSPACE_BUCKET: &str = "factory-workspaces";
+pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+/// Returns true iff `bytes` begins with the RFC 8878 zstd frame magic header.
+pub fn is_valid_zstd_frame(bytes: &[u8]) -> bool {
+    bytes.len() >= ZSTD_MAGIC.len() && bytes[..4] == ZSTD_MAGIC
+}
 
 /// Metadata pointer stored at `repos/<owner>/<repo>/ast/latest.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,8 +205,12 @@ impl WorkspaceStore {
         indexer_version: &str,
         updated_at: &str,
     ) -> anyhow::Result<AstCacheMetadata> {
+        if !is_valid_zstd_frame(&archive) {
+            anyhow::bail!("AST archive is empty or missing zstd magic header");
+        }
         let archive_key = WorkspaceKeyLayout::ast_archive(owner, repo, sha);
         let digest = sha256_hex(&archive);
+        // Write-ahead ordering: upload immutable archive before advancing latest.json pointer.
         self.storage
             .put_object(&self.bucket, &archive_key, archive)
             .await?;
@@ -222,8 +232,10 @@ impl WorkspaceStore {
         Ok(meta)
     }
 
-    /// Loads `ast/latest.json` and verifies the archive's SHA-256 digest before returning bytes.
-    /// Returns `Ok(None)` if verification fails so callers cleanly rebuild from source.
+    /// Loads `ast/latest.json` and verifies metadata validity, archive existence,
+    /// zstd magic header, and SHA-256 digest before returning bytes.
+    /// Fails closed to `Ok(None)` on any interruption/corruption state so callers
+    /// cleanly rebuild from source.
     pub async fn get_verified_ast_archive(
         &self,
         owner: &str,
@@ -233,12 +245,67 @@ impl WorkspaceStore {
         if !self.has_object(&meta_key).await? {
             return Ok(None);
         }
-        let meta_bytes = self.storage.get_object(&self.bucket, &meta_key).await?;
-        let meta: AstCacheMetadata = serde_json::from_slice(&meta_bytes)?;
-        let archive = self
+        let meta_bytes = match self.storage.get_object(&self.bucket, &meta_key).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::warn!(
+                    owner = owner,
+                    repo = repo,
+                    key = %meta_key,
+                    error = %err,
+                    "Failed to read ast/latest.json; invalidating cached index"
+                );
+                return Ok(None);
+            }
+        };
+        let meta: AstCacheMetadata = match serde_json::from_slice(&meta_bytes) {
+            Ok(m) => m,
+            Err(err) => {
+                tracing::warn!(
+                    owner = owner,
+                    repo = repo,
+                    key = %meta_key,
+                    error = %err,
+                    "Malformed or truncated ast/latest.json; invalidating cached index"
+                );
+                return Ok(None);
+            }
+        };
+        if meta.archive_key.trim().is_empty() || !self.has_object(&meta.archive_key).await? {
+            tracing::warn!(
+                owner = owner,
+                repo = repo,
+                key = %meta.archive_key,
+                "Dangling ast/latest.json pointing to missing archive; invalidating cached index"
+            );
+            return Ok(None);
+        }
+        let archive = match self
             .storage
             .get_object(&self.bucket, &meta.archive_key)
-            .await?;
+            .await
+        {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                tracing::warn!(
+                    owner = owner,
+                    repo = repo,
+                    key = %meta.archive_key,
+                    error = %err,
+                    "Failed to read AST archive object; invalidating cached index"
+                );
+                return Ok(None);
+            }
+        };
+        if !is_valid_zstd_frame(&archive) {
+            tracing::warn!(
+                owner = owner,
+                repo = repo,
+                key = %meta.archive_key,
+                "AST archive is empty or missing zstd magic header; invalidating cached index"
+            );
+            return Ok(None);
+        }
         if !verify_sha256(&archive, &meta.sha256) {
             tracing::warn!(
                 owner = owner,

@@ -46,6 +46,12 @@ jobs:
       - name: Verify Wiki Flat Export Integrity
         run: python3 scripts/test_prepare_wiki_for_github.py
 
+      - name: Verify AST Equivalence & MinIO Recovery Scripts Syntax
+        run: |
+          python3 -m py_compile scripts/verify_incremental_ast_equivalence.py scripts/verify_minio_ast_recovery.py
+          python3 scripts/verify_incremental_ast_equivalence.py --help >/dev/null
+          python3 scripts/verify_minio_ast_recovery.py --help >/dev/null
+
       - name: Install System Dependencies
         run: |
           sudo sed -i 's/azure\.archive\.ubuntu\.com/archive\.ubuntu\.com/g' /etc/apt/apt-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true

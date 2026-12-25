@@ -1327,16 +1327,30 @@ pub fn create_mission_workflow_with_clients(
                 // Incremental deepwiki-rs AST index with SHA-256 verification and clean rebuild fallback
                 let graph_file = repo_dir.join(".deepwiki/graph.json");
                 let mut ast_cache_hit = false;
+                let mut ast_mode = "cold_full_build";
                 let mut ast_archive_key =
                     WorkspaceKeyLayout::ast_archive(owner, repo_name, &base_sha);
 
+                let graph_json_valid = |path: &Path| -> bool {
+                    std::fs::read(path)
+                        .ok()
+                        .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+                        .is_some()
+                };
+
                 match store.get_verified_ast_archive(owner, repo_name).await {
                     Ok(Some((meta, bytes))) if meta.latest_sha == base_sha => {
-                        if let Err(e) = decompress_zst_to_file(&bytes, &graph_file) {
+                        let decompressed_ok =
+                            decompress_zst_to_file(&bytes, &graph_file).is_ok()
+                                && graph_json_valid(&graph_file);
+                        if !decompressed_ok {
                             tracing::warn!(
-                                "[repo-fetch:{}] Failed to decompress cached AST: {e}; rebuilding",
-                                mission_id
+                                "[repo-fetch:{}] Corrupt cached AST JSON/zstd for {}; rebuilding cleanly",
+                                mission_id,
+                                base_sha
                             );
+                            let _ = std::fs::remove_file(&graph_file);
+                            ast_mode = "rebuilt_after_corruption";
                             if let Ok(gp) = run_deepwiki_index(&repo_dir, false)
                                 && let Ok(zst) = compress_file_zst(&gp)
                             {
@@ -1360,16 +1374,27 @@ pub fn create_mission_workflow_with_clients(
                             }
                         } else {
                             ast_cache_hit = true;
+                            ast_mode = "cache_hit";
                             ast_archive_key = meta.archive_key;
                         }
                     }
                     Ok(Some((meta, bytes))) => {
                         let parent_sha = meta.latest_sha.clone();
                         let incremental_ok = decompress_zst_to_file(&bytes, &graph_file).is_ok()
-                            && run_deepwiki_index(&repo_dir, true).is_ok();
+                            && graph_json_valid(&graph_file)
+                            && run_deepwiki_index(&repo_dir, true).is_ok()
+                            && graph_json_valid(&graph_file);
                         let rebuilt = if incremental_ok {
+                            ast_mode = "incremental_updated";
                             Ok(graph_file.clone())
                         } else {
+                            tracing::warn!(
+                                "[repo-fetch:{}] Incremental AST update failed or cache invalid (parent={}); rebuilding cleanly",
+                                mission_id,
+                                parent_sha
+                            );
+                            let _ = std::fs::remove_file(&graph_file);
+                            ast_mode = "rebuilt_after_corruption";
                             run_deepwiki_index(&repo_dir, false)
                         };
                         if let Ok(gp) = rebuilt
@@ -1395,6 +1420,8 @@ pub fn create_mission_workflow_with_clients(
                         }
                     }
                     Ok(None) | Err(_) => {
+                        ast_mode = "cold_full_build";
+                        let _ = std::fs::remove_file(&graph_file);
                         if let Ok(gp) = run_deepwiki_index(&repo_dir, false)
                             && let Ok(zst) = compress_file_zst(&gp)
                         {
@@ -1428,7 +1455,7 @@ pub fn create_mission_workflow_with_clients(
                 );
                 let _ = ctx
                     .log(&format!(
-                        "repo-fetch complete for {repo}@{base_sha} (base_hit={base_archive_hit}, ast_hit={ast_cache_hit}, toolchain={:?})",
+                        "repo-fetch complete for {repo}@{base_sha} (base_hit={base_archive_hit}, ast_hit={ast_cache_hit}, ast_mode={ast_mode}, toolchain={:?})",
                         toolchain.as_ref().map(|t| t.id.as_str())
                     ))
                     .await;
@@ -1443,6 +1470,7 @@ pub fn create_mission_workflow_with_clients(
                     "base_archive_hit": base_archive_hit,
                     "ast_archive_key": ast_archive_key,
                     "ast_cache_hit": ast_cache_hit,
+                    "ast_mode": ast_mode,
                     "toolchain": toolchain,
                     "local_repo_path": repo_dir.to_string_lossy(),
                 });

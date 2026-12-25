@@ -1,0 +1,18 @@
+# command: cargo test -j 1 -p factory-infrastructure --test workspace_store_tests
+# started_at: 2026-12-25T22:50:32Z
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.81s
+     Running tests/workspace_store_tests.rs (target/debug/deps/workspace_store_tests-8f470ba87dae9c4a)
+
+running 7 tests
+test ast_cache_returns_none_when_cold_repo_missing_latest ... ok
+test workspace_store_round_trip_and_cache_hit ... ok
+test f4_dangling_latest_pointer_fails_closed_and_recovers ... ok
+test f5_corrupted_sha256_and_invalid_zstd_are_rejected_and_recover ... ok
+test f1_interrupted_archive_upload_preserves_parent_pointer ... ok
+test f3_truncated_latest_json_fails_closed_and_recovers ... ok
+test f2_interrupted_latest_pointer_commit_leaves_consistent_state ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+# finished_at: 2026-12-25T22:50:35Z
+# exit_code: 0
