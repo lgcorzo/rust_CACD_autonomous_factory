@@ -29,6 +29,7 @@ pub mod sentry;
 pub mod vault;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod vault_test_fixtures;
+pub mod workspace_store;
 pub mod ziti;
 
 pub use cursor_store::{CursorStore, InMemoryCursorStore, PostgresCursorStore};
@@ -36,6 +37,9 @@ pub use finops_stop_store::{
     FailingFinOpsStopStore, FileFinOpsStopStore, FinOpsStopState, FinOpsStopStore,
 };
 pub use git_poller::GitPlatformPoller;
+pub use workspace_store::{
+    AstCacheMetadata, WorkspaceKeyLayout, WorkspaceStore, DEFAULT_WORKSPACE_BUCKET,
+};
 
 #[cfg(any(test, feature = "test-utils"))]
 pub use github::MockGithubClient;
