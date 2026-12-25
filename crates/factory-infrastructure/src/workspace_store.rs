@@ -121,7 +121,9 @@ impl WorkspaceStore {
     ) -> anyhow::Result<AstCacheMetadata> {
         let archive_key = WorkspaceKeyLayout::ast_archive(owner, repo, sha);
         let digest = sha256_hex(&archive);
-        self.storage.put_object(&self.bucket, &archive_key, archive).await?;
+        self.storage
+            .put_object(&self.bucket, &archive_key, archive)
+            .await?;
         let meta = AstCacheMetadata {
             latest_sha: sha.to_string(),
             parent_sha,
@@ -134,7 +136,9 @@ impl WorkspaceStore {
         };
         let meta_key = WorkspaceKeyLayout::ast_latest(owner, repo);
         let meta_bytes = serde_json::to_vec_pretty(&meta)?;
-        self.storage.put_object(&self.bucket, &meta_key, meta_bytes).await?;
+        self.storage
+            .put_object(&self.bucket, &meta_key, meta_bytes)
+            .await?;
         Ok(meta)
     }
 
@@ -148,7 +152,10 @@ impl WorkspaceStore {
         let meta_key = WorkspaceKeyLayout::ast_latest(owner, repo);
         let meta_bytes = self.storage.get_object(&self.bucket, &meta_key).await?;
         let meta: AstCacheMetadata = serde_json::from_slice(&meta_bytes)?;
-        let archive = self.storage.get_object(&self.bucket, &meta.archive_key).await?;
+        let archive = self
+            .storage
+            .get_object(&self.bucket, &meta.archive_key)
+            .await?;
         if !verify_sha256(&archive, &meta.sha256) {
             tracing::warn!(
                 owner = owner,
