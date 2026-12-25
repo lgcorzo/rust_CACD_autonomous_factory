@@ -23,6 +23,13 @@ RUN apt-get update && apt-get install -y \
 # factory-cli. Without this feature, the poller silently uses mock Kafka.
 RUN cargo build --release --workspace --features factory-cli/production,factory-mcp-server/production
 
+# Bundle rustfmt and its rustup shared library dependencies for offline formatting
+RUN rustup component add rustfmt \
+    && mkdir -p /opt/rustfmt/bin /opt/rustfmt/lib \
+    && RUSTFMT_BIN="$(rustup which rustfmt)" \
+    && cp -L "$RUSTFMT_BIN" /opt/rustfmt/bin/rustfmt \
+    && ldd "$RUSTFMT_BIN" | awk '/rustup/ {print $3}' | xargs -r -I{} cp -L {} /opt/rustfmt/lib/
+
 # Stage 1b: Build deepwiki-rs (headless AST index & context slicer)
 FROM rust:1.94-slim-bookworm AS deepwiki-builder
 RUN apt-get update && apt-get install -y \
@@ -49,6 +56,7 @@ RUN apt-get update && apt-get install -y \
     python3-pip \
     git \
     curl \
+    zstd \
     && pip install --break-system-packages specify-cli \
     && rm -rf /var/lib/apt/lists/*
 
@@ -58,6 +66,11 @@ COPY --from=builder /usr/src/app/target/release/factory-mcp-server .
 COPY --from=builder /usr/src/app/target/release/trigger_mission .
 COPY --from=builder /usr/src/app/target/release/trigger_deep_search .
 COPY --from=deepwiki-builder /usr/src/deepwiki-rs/target/release/deepwiki-rs .
+COPY --from=builder /opt/rustfmt/bin/rustfmt /usr/local/libexec/rustfmt
+COPY --from=builder /opt/rustfmt/lib/ /usr/local/lib/rustfmt/
+RUN printf '#!/bin/sh\nexport LD_LIBRARY_PATH="/usr/local/lib/rustfmt:${LD_LIBRARY_PATH:-}"\nexec /usr/local/libexec/rustfmt "$@"\n' > /usr/local/bin/rustfmt \
+    && chmod +x /usr/local/bin/rustfmt \
+    && /usr/local/bin/rustfmt --version
 
 # Default command
 CMD ["./factory-cli"]

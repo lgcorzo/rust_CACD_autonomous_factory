@@ -66,9 +66,9 @@ fn validate_and_parse_test_command(
     }
 
     if let Some(lang) = explicit_lang {
-        if lang != "rust" && lang != "python" {
+        if !matches!(lang, "rust" | "python" | "node" | "go") {
             return Err(format!(
-                "Unsupported runtime language '{}'; only 'rust' and 'python' are verified",
+                "Unsupported runtime language '{}'; only 'rust', 'python', 'node', and 'go' are verified",
                 lang
             ));
         }
@@ -89,13 +89,15 @@ fn validate_and_parse_test_command(
     }
 
     let inferred_lang = match exe {
-        "cargo" | "rustc" => "rust",
-        "pytest" | "python3" | "python" => "python",
+        "cargo" | "rustc" | "rustfmt" => "rust",
+        "pytest" | "python3" | "python" | "ruff" => "python",
+        "npm" | "npx" => "node",
+        "go" | "gofmt" => "go",
         _ => {
             return Err(format!(
-            "Unapproved test runner executable '{}'; allowed runners are cargo, pytest, python3",
-            exe
-        ))
+                "Unapproved test runner executable '{}'; allowed runners are cargo, rustc, rustfmt, pytest, python3, python, ruff, npm, npx, go, gofmt",
+                exe
+            ))
         }
     };
 
@@ -132,7 +134,7 @@ impl Tool for RunTestsTool {
                 "test_command": {"type": "string"},
                 "command": {"type": "string"},
                 "mission_id": {"type": "string"},
-                "language": {"type": "string", "enum": ["python", "rust"]}
+                "language": {"type": "string", "enum": ["python", "rust", "node", "go"]}
             }
         })
     }

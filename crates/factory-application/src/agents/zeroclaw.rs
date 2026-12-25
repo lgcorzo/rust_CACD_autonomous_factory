@@ -284,16 +284,30 @@ impl ZeroClawAgent {
         }
     }
 
-    fn extract_deepwiki_slice(mission_id: &str, file_path: &str, content: &str) -> Option<String> {
-        let tmp_root =
-            std::env::temp_dir().join(format!("deepwiki-{}-{}", mission_id, std::process::id()));
-        let full_path = tmp_root.join(file_path.trim_start_matches("./"));
-        if let Some(parent) = full_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::write(&full_path, content).is_err() {
-            return None;
-        }
+    fn extract_deepwiki_slice(
+        mission_id: &str,
+        repo_dir: Option<&std::path::Path>,
+        file_path: &str,
+        content: &str,
+    ) -> Option<String> {
+        let (effective_root, cleanup_tmp) = match repo_dir.filter(|p| p.exists()) {
+            Some(dir) => (dir.to_path_buf(), None),
+            None => {
+                let tmp_root = std::env::temp_dir().join(format!(
+                    "deepwiki-{}-{}",
+                    mission_id,
+                    std::process::id()
+                ));
+                let full_path = tmp_root.join(file_path.trim_start_matches("./"));
+                if let Some(parent) = full_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                if std::fs::write(&full_path, content).is_err() {
+                    return None;
+                }
+                (tmp_root.clone(), Some(tmp_root))
+            }
+        };
         let bin = if std::path::Path::new("/usr/local/bin/deepwiki-rs").exists() {
             "/usr/local/bin/deepwiki-rs"
         } else {
@@ -303,7 +317,7 @@ impl ZeroClawAgent {
             .args([
                 "context",
                 "--repo",
-                &tmp_root.to_string_lossy(),
+                &effective_root.to_string_lossy(),
                 "--target",
                 file_path,
                 "--max-chars",
@@ -311,7 +325,9 @@ impl ZeroClawAgent {
             ])
             .output()
             .ok();
-        let _ = std::fs::remove_dir_all(&tmp_root);
+        if let Some(tmp_root) = cleanup_tmp {
+            let _ = std::fs::remove_dir_all(&tmp_root);
+        }
         let Some(output) = out else {
             tracing::warn!(
                 "[ZeroClawAgent:{}] deepwiki-rs binary could not be executed; continuing without AST slice",
@@ -345,6 +361,7 @@ impl ZeroClawAgent {
         task: &factory_core::SddTaskItem,
         file_path: &str,
         existing_content: Option<&str>,
+        repo_dir: Option<&std::path::Path>,
     ) -> anyhow::Result<Value> {
         let api_base = std::env::var("LITELLM_API_BASE")
             .or_else(|_| std::env::var("LITELLM_BASE_URL"))
@@ -374,7 +391,7 @@ impl ZeroClawAgent {
             ),
         };
         let user_prompt = match existing_content
-            .and_then(|c| Self::extract_deepwiki_slice(mission_id, file_path, c))
+            .and_then(|c| Self::extract_deepwiki_slice(mission_id, repo_dir, file_path, c))
         {
             Some(slice) => format!("{slice}\n\n{user_prompt}"),
             None => user_prompt,
@@ -507,8 +524,10 @@ impl ZeroClawAgent {
         for p in &effective_targets {
             if Self::is_code_target_file(p) {
                 let existing = existing_files.get(p).map(String::as_str);
-                artifacts
-                    .push(Self::synthesize_code_with_llm(mission_id, task, p, existing).await?);
+                artifacts.push(
+                    Self::synthesize_code_with_llm(mission_id, task, p, existing, worktree_path)
+                        .await?,
+                );
             } else {
                 artifacts.push(Self::synthesize_target_file(mission_id, task, p));
             }
