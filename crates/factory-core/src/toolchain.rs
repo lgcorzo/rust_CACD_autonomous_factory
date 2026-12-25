@@ -107,14 +107,30 @@ mod tests {
 
     #[test]
     fn detects_supported_languages() {
-        assert_eq!(detect_toolchain_from_files(&["Cargo.toml"]).unwrap().id, "rust");
         assert_eq!(
-            detect_toolchain_from_files(&["Cargo.toml"]).unwrap().resource_tier,
+            detect_toolchain_from_files(&["Cargo.toml"]).unwrap().id,
+            "rust"
+        );
+        assert_eq!(
+            detect_toolchain_from_files(&["Cargo.toml"])
+                .unwrap()
+                .resource_tier,
             ResourceTier::Medium
         );
-        assert_eq!(detect_toolchain_from_files(&["pyproject.toml"]).unwrap().id, "python");
-        assert_eq!(detect_toolchain_from_files(&["requirements.txt"]).unwrap().id, "python");
-        assert_eq!(detect_toolchain_from_files(&["package.json"]).unwrap().id, "node");
+        assert_eq!(
+            detect_toolchain_from_files(&["pyproject.toml"]).unwrap().id,
+            "python"
+        );
+        assert_eq!(
+            detect_toolchain_from_files(&["requirements.txt"])
+                .unwrap()
+                .id,
+            "python"
+        );
+        assert_eq!(
+            detect_toolchain_from_files(&["package.json"]).unwrap().id,
+            "node"
+        );
         assert_eq!(detect_toolchain_from_files(&["go.mod"]).unwrap().id, "go");
         assert!(detect_toolchain_from_files(&["README.md"]).is_none());
     }
