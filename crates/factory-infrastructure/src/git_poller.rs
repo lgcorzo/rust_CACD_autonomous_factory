@@ -67,7 +67,8 @@ impl GitPlatformPoller {
     fn is_authorized_github_comment(
         &self,
         repo: &str,
-        pr_number: u64,
+        number: u64,
+        is_issue: bool,
         comment: &crate::github::GithubComment,
     ) -> bool {
         let assoc_ok = comment
@@ -86,7 +87,8 @@ impl GitPlatformPoller {
                 return false;
             }
         }
-        let expected_prefix = format!("https://github.com/{}/pull/{}#", repo, pr_number);
+        let segment = if is_issue { "issues" } else { "pull" };
+        let expected_prefix = format!("https://github.com/{}/{}/{}#", repo, segment, number);
         comment.html_url.starts_with(&expected_prefix)
     }
 
@@ -137,8 +139,24 @@ impl GitPlatformPoller {
                                 continue;
                             }
                             if matches!(PRDirective::parse(&comment.body), Some(PRDirective::Retry))
-                                && self.is_authorized_github_comment(repo, issue.number, comment)
                             {
+                                if !self.is_authorized_github_comment(
+                                    repo,
+                                    issue.number,
+                                    true,
+                                    comment,
+                                ) {
+                                    tracing::warn!(
+                                        repo = %repo,
+                                        issue_number = issue.number,
+                                        comment_id = comment.id,
+                                        author = %comment.user.login,
+                                        association = ?comment.author_association,
+                                        html_url = %comment.html_url,
+                                        "Rejected unauthorized or inconsistent GitHub issue /retry directive comment"
+                                    );
+                                    continue;
+                                }
                                 let _ = client.add_comment_reaction(repo, comment.id, "eyes").await;
                                 self.cursor_store
                                     .mark_event_processed(&cursor_key, &retry_hash)
@@ -232,7 +250,7 @@ impl GitPlatformPoller {
                 }
 
                 if let Some(directive) = PRDirective::parse(&comment.body) {
-                    if !self.is_authorized_github_comment(repo, pr.number, comment) {
+                    if !self.is_authorized_github_comment(repo, pr.number, false, comment) {
                         tracing::warn!(
                             repo = %repo,
                             pr_number = pr.number,
@@ -1431,5 +1449,138 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].comment_id, 5);
         assert_eq!(events[0].author, "trusted-dev");
+    }
+
+    #[tokio::test]
+    async fn test_github_poller_issue_retry_directive_accepts_issues_url() {
+        let mut mock_gh = MockGithubClient::new();
+
+        mock_gh
+            .expect_list_issues_updated_since()
+            .returning(|_repo, _label, _since| {
+                Ok(vec![GithubIssue {
+                    id: 7701,
+                    number: 77,
+                    title: "Retryable mission".to_string(),
+                    body: Some("Add tests".to_string()),
+                    html_url: "https://github.com/my-org/my-repo/issues/77".to_string(),
+                    updated_at: Some(Utc::now()),
+                }])
+            });
+
+        mock_gh
+            .expect_list_pull_request_comments()
+            .returning(|_repo, _issue, _since| {
+                Ok(vec![GithubComment {
+                    id: 5001,
+                    body: "@dark-gravity /retry".to_string(),
+                    user: GithubUser {
+                        login: "repo-owner".to_string(),
+                    },
+                    html_url: "https://github.com/my-org/my-repo/issues/77#issuecomment-5001"
+                        .to_string(),
+                    updated_at: Some(Utc::now()),
+                    author_association: Some("OWNER".to_string()),
+                }])
+            });
+
+        mock_gh
+            .expect_add_comment_reaction()
+            .times(1)
+            .returning(|_, comment_id, reaction| {
+                assert_eq!(comment_id, 5001);
+                assert_eq!(reaction, "eyes");
+                Ok(GithubReaction {
+                    id: 1,
+                    content: reaction.to_string(),
+                    user: None,
+                })
+            });
+
+        let cursor_store = Arc::new(InMemoryCursorStore::new());
+        let poller = GitPlatformPoller::new(Some(Arc::new(mock_gh)), None, cursor_store)
+            .with_labels(vec!["dark-gravity".to_string()]);
+
+        let first = poller.poll_github_issues("my-org/my-repo").await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].issue_number, 77);
+
+        let retry = poller.poll_github_issues("my-org/my-repo").await.unwrap();
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].issue_number, 77);
+
+        let dedup = poller.poll_github_issues("my-org/my-repo").await.unwrap();
+        assert_eq!(dedup.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_github_poller_issue_retry_directive_rejects_invalid_url_or_author() {
+        let mut mock_gh = MockGithubClient::new();
+
+        mock_gh
+            .expect_list_issues_updated_since()
+            .returning(|_repo, _label, _since| {
+                Ok(vec![GithubIssue {
+                    id: 7801,
+                    number: 78,
+                    title: "Protected mission".to_string(),
+                    body: Some("Add tests".to_string()),
+                    html_url: "https://github.com/my-org/my-repo/issues/78".to_string(),
+                    updated_at: Some(Utc::now()),
+                }])
+            });
+
+        mock_gh
+            .expect_list_pull_request_comments()
+            .returning(|_repo, _issue, _since| {
+                Ok(vec![
+                    GithubComment {
+                        id: 6001,
+                        body: "@dark-gravity /retry".to_string(),
+                        user: GithubUser {
+                            login: "repo-owner".to_string(),
+                        },
+                        html_url: "https://github.com/my-org/my-repo/pull/78#issuecomment-6001"
+                            .to_string(),
+                        updated_at: Some(Utc::now()),
+                        author_association: Some("OWNER".to_string()),
+                    },
+                    GithubComment {
+                        id: 6002,
+                        body: "@dark-gravity /retry".to_string(),
+                        user: GithubUser {
+                            login: "repo-owner".to_string(),
+                        },
+                        html_url: "https://github.com/my-org/my-repo/issues/99#issuecomment-6002"
+                            .to_string(),
+                        updated_at: Some(Utc::now()),
+                        author_association: Some("OWNER".to_string()),
+                    },
+                    GithubComment {
+                        id: 6003,
+                        body: "@dark-gravity /retry".to_string(),
+                        user: GithubUser {
+                            login: "stranger".to_string(),
+                        },
+                        html_url: "https://github.com/my-org/my-repo/issues/78#issuecomment-6003"
+                            .to_string(),
+                        updated_at: Some(Utc::now()),
+                        author_association: Some("NONE".to_string()),
+                    },
+                ])
+            });
+
+        mock_gh.expect_add_comment_reaction().times(0);
+
+        let cursor_store = Arc::new(InMemoryCursorStore::new());
+        let poller = GitPlatformPoller::new(Some(Arc::new(mock_gh)), None, cursor_store)
+            .with_labels(vec!["dark-gravity".to_string()]);
+
+        let first = poller.poll_github_issues("my-org/my-repo").await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].issue_number, 78);
+
+        let retry = poller.poll_github_issues("my-org/my-repo").await.unwrap();
+        assert_eq!(retry.len(), 0);
     }
 }
