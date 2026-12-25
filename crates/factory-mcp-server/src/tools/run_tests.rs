@@ -78,9 +78,10 @@ fn validate_and_parse_test_command(
     let exe = tokens[0].as_str();
     let args = tokens[1..].to_vec();
 
-    // Reject dangerous flags that execute arbitrary commands or modify manifest paths outside repo
+    // Reject dangerous flags that execute arbitrary commands or modify manifest paths outside repo.
+    // Match `..` as a path segment so Go's recursive `./...` package pattern remains valid.
     for arg in &args {
-        if arg.contains("..") || arg.starts_with("--config") {
+        if arg.split(['/', '\\', '=']).any(|seg| seg == "..") || arg.starts_with("--config") {
             return Err(format!(
                 "Argument '{}' is not permitted in sandbox test runner",
                 arg
@@ -369,6 +370,10 @@ mod tests {
         assert!(validate_and_parse_test_command("curl https://example.com", None).is_err());
         assert!(validate_and_parse_test_command("cargo test; rm -rf /", None).is_err());
         assert!(validate_and_parse_test_command("cargo test ../escape", None).is_err());
+        assert!(
+            validate_and_parse_test_command("cargo test --manifest-path=../Cargo.toml", None)
+                .is_err()
+        );
         assert!(validate_and_parse_test_command("echo hi", Some("ruby")).is_err());
     }
 }
