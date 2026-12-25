@@ -1,0 +1,190 @@
+use crate::S3Storage;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+pub const DEFAULT_WORKSPACE_BUCKET: &str = "factory-workspaces";
+
+/// Metadata pointer stored at `repos/<owner>/<repo>/ast/latest.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AstCacheMetadata {
+    pub latest_sha: String,
+    pub parent_sha: Option<String>,
+    pub archive_key: String,
+    pub sha256: String,
+    pub file_count: usize,
+    pub symbol_count: usize,
+    pub indexer_version: String,
+    pub updated_at: String,
+}
+
+/// Deterministic S3 object key layout per `contracts/s3-workspace-layout.md`.
+pub struct WorkspaceKeyLayout;
+
+impl WorkspaceKeyLayout {
+    pub fn base_repo_archive(owner: &str, repo: &str, sha: &str) -> String {
+        format!("repos/{owner}/{repo}/{sha}.tar.zst")
+    }
+
+    pub fn ast_archive(owner: &str, repo: &str, sha: &str) -> String {
+        format!("repos/{owner}/{repo}/ast/{sha}.deepwiki.json.zst")
+    }
+
+    pub fn ast_latest(owner: &str, repo: &str) -> String {
+        format!("repos/{owner}/{repo}/ast/latest.json")
+    }
+
+    pub fn mission_workspace(mission_id: &str) -> String {
+        format!("missions/{mission_id}/workspace.tar.zst")
+    }
+
+    pub fn mission_patch(mission_id: &str) -> String {
+        format!("missions/{mission_id}/changes.patch")
+    }
+
+    pub fn dependency_cache(lang: &str, repo_hash: &str) -> String {
+        format!("caches/{lang}/{repo_hash}.tar.zst")
+    }
+}
+
+/// Computes lowercase hex SHA-256 digest of `bytes`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    format!("{digest:x}")
+}
+
+/// Verifies that `bytes` match `expected_sha256` (case-insensitive).
+pub fn verify_sha256(bytes: &[u8], expected_sha256: &str) -> bool {
+    sha256_hex(bytes).eq_ignore_ascii_case(expected_sha256.trim())
+}
+
+/// Backend-agnostic workspace, patch, and incremental AST cache store backed by `S3Storage`.
+pub struct WorkspaceStore {
+    storage: Arc<dyn S3Storage>,
+    bucket: String,
+}
+
+impl WorkspaceStore {
+    pub fn new(storage: Arc<dyn S3Storage>, bucket: impl Into<String>) -> Self {
+        Self {
+            storage,
+            bucket: bucket.into(),
+        }
+    }
+
+    pub fn bucket(&self) -> &str {
+        &self.bucket
+    }
+
+    pub async fn put_mission_patch(&self, mission_id: &str, patch: &[u8]) -> anyhow::Result<String> {
+        let key = WorkspaceKeyLayout::mission_patch(mission_id);
+        self.storage.put_object(&self.bucket, &key, patch.to_vec()).await?;
+        Ok(key)
+    }
+
+    pub async fn get_mission_patch(&self, mission_id: &str) -> anyhow::Result<Vec<u8>> {
+        let key = WorkspaceKeyLayout::mission_patch(mission_id);
+        self.storage.get_object(&self.bucket, &key).await
+    }
+
+    pub async fn put_base_repo_archive(
+        &self,
+        owner: &str,
+        repo: &str,
+        sha: &str,
+        archive: Vec<u8>,
+    ) -> anyhow::Result<String> {
+        let key = WorkspaceKeyLayout::base_repo_archive(owner, repo, sha);
+        self.storage.put_object(&self.bucket, &key, archive).await?;
+        Ok(key)
+    }
+
+    pub async fn put_ast_archive(
+        &self,
+        owner: &str,
+        repo: &str,
+        sha: &str,
+        parent_sha: Option<String>,
+        archive: Vec<u8>,
+        file_count: usize,
+        symbol_count: usize,
+        indexer_version: &str,
+        updated_at: &str,
+    ) -> anyhow::Result<AstCacheMetadata> {
+        let archive_key = WorkspaceKeyLayout::ast_archive(owner, repo, sha);
+        let digest = sha256_hex(&archive);
+        self.storage.put_object(&self.bucket, &archive_key, archive).await?;
+        let meta = AstCacheMetadata {
+            latest_sha: sha.to_string(),
+            parent_sha,
+            archive_key,
+            sha256: digest,
+            file_count,
+            symbol_count,
+            indexer_version: indexer_version.to_string(),
+            updated_at: updated_at.to_string(),
+        };
+        let meta_key = WorkspaceKeyLayout::ast_latest(owner, repo);
+        let meta_bytes = serde_json::to_vec_pretty(&meta)?;
+        self.storage.put_object(&self.bucket, &meta_key, meta_bytes).await?;
+        Ok(meta)
+    }
+
+    /// Loads `ast/latest.json` and verifies the archive's SHA-256 digest before returning bytes.
+    /// Returns `Ok(None)` if verification fails so callers cleanly rebuild from source.
+    pub async fn get_verified_ast_archive(
+        &self,
+        owner: &str,
+        repo: &str,
+    ) -> anyhow::Result<Option<(AstCacheMetadata, Vec<u8>)>> {
+        let meta_key = WorkspaceKeyLayout::ast_latest(owner, repo);
+        let meta_bytes = self.storage.get_object(&self.bucket, &meta_key).await?;
+        let meta: AstCacheMetadata = serde_json::from_slice(&meta_bytes)?;
+        let archive = self.storage.get_object(&self.bucket, &meta.archive_key).await?;
+        if !verify_sha256(&archive, &meta.sha256) {
+            tracing::warn!(
+                owner = owner,
+                repo = repo,
+                key = %meta.archive_key,
+                "AST cache SHA-256 mismatch; invalidating cached index"
+            );
+            return Ok(None);
+        }
+        Ok(Some((meta, archive)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_layout_matches_contract() {
+        assert_eq!(
+            WorkspaceKeyLayout::base_repo_archive("lgcorzo", "fastapi-autogen-team", "abc123"),
+            "repos/lgcorzo/fastapi-autogen-team/abc123.tar.zst"
+        );
+        assert_eq!(
+            WorkspaceKeyLayout::ast_archive("lgcorzo", "fastapi-autogen-team", "abc123"),
+            "repos/lgcorzo/fastapi-autogen-team/ast/abc123.deepwiki.json.zst"
+        );
+        assert_eq!(
+            WorkspaceKeyLayout::mission_patch("m-1"),
+            "missions/m-1/changes.patch"
+        );
+        assert_eq!(
+            WorkspaceKeyLayout::dependency_cache("rust", "deadbeef"),
+            "caches/rust/deadbeef.tar.zst"
+        );
+    }
+
+    #[test]
+    fn verifies_sha256_digest() {
+        let data = b"dark-gravity-ast";
+        let digest = sha256_hex(data);
+        assert!(verify_sha256(data, &digest));
+        assert!(!verify_sha256(b"tampered", &digest));
+    }
+}

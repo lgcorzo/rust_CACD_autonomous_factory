@@ -27,11 +27,15 @@ pub mod security_validator;
 pub mod semantica;
 pub mod sentry;
 pub mod vault;
+pub mod workspace_store;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod vault_test_fixtures;
 pub mod ziti;
 
 pub use cursor_store::{CursorStore, InMemoryCursorStore, PostgresCursorStore};
+pub use workspace_store::{
+    AstCacheMetadata, WorkspaceKeyLayout, WorkspaceStore, DEFAULT_WORKSPACE_BUCKET,
+};
 pub use finops_stop_store::{
     FailingFinOpsStopStore, FileFinOpsStopStore, FinOpsStopState, FinOpsStopStore,
 };

@@ -8,6 +8,7 @@ pub mod error;
 pub mod executor;
 pub mod security;
 pub mod security_policy;
+pub mod toolchain;
 
 pub use config::{
     AgentModelConfig, InferencePriorityClass, SwarmConfig, INFERENCE_PRIORITY_HEADER,
