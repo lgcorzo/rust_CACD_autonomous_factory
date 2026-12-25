@@ -76,8 +76,8 @@ pub fn required_class_for_requirement(requirement_id: &str) -> Option<EvidenceCl
     match requirement_id {
         "FR-008" => Some(EvidenceClass::LiveRuntime),
         "FR-016" => Some(EvidenceClass::KubernetesAdmission),
-        "FR-003" | "FR-004" | "FR-009" | "FR-010" | "FR-011" | "FR-012" | "FR-013" | "SC-001"
-        | "SC-002" | "SC-003" => Some(EvidenceClass::Integration),
+        "FR-003" | "FR-004" | "FR-009" | "FR-010" | "FR-011" | "FR-012" | "FR-013" | "FR-022"
+        | "SC-001" | "SC-002" | "SC-003" => Some(EvidenceClass::Integration),
         "FR-005" | "FR-006" | "FR-007" | "FR-018" | "FR-019" | "FR-020" | "FR-021" | "SC-005"
         | "SC-006" => Some(EvidenceClass::Unit),
         "FR-014" | "FR-015" | "SC-004" => Some(EvidenceClass::Documentation),

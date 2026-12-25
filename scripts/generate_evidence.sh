@@ -43,6 +43,7 @@ SPEC_ITEMS=(
   "FR-011|integration|cargo test -j 1 -p factory-mcp-server --test route_boundary_tests"
   "FR-012|integration|cargo test -j 1 -p factory-mcp-server --test webhook_security_tests"
   "FR-018|unit|cargo test -j 1 -p factory-cli --test evidence_contract_tests"
+  "FR-022|integration|cargo test -j 1 -p factory-infrastructure --test workspace_store_tests"
 )
 # Live requirements: only collected when explicitly authorized against a real cluster.
 LIVE_ITEMS=(

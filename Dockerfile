@@ -39,8 +39,11 @@ RUN apt-get update && apt-get install -y \
     cmake \
     git \
     && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 https://github.com/lgcorzo/deepwiki-rs.git /usr/src/deepwiki-rs \
+ARG DEEPWIKI_RS_REV=50fd66be7f4916ad972cd4cda87594c1afe89154
+RUN git clone https://github.com/lgcorzo/deepwiki-rs.git /usr/src/deepwiki-rs \
     && cd /usr/src/deepwiki-rs \
+    && git fetch origin "${DEEPWIKI_RS_REV}" \
+    && git checkout "${DEEPWIKI_RS_REV}" \
     && cargo build --release
 
 # Stage 2: Final runtime image
