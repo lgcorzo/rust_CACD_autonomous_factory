@@ -919,11 +919,15 @@ fn parse_deepwiki_counts(graph_path: &Path) -> (usize, usize) {
         return (0, 0);
     };
     let files = val
-        .get("files")
-        .and_then(|v| {
-            v.as_array()
-                .map(|a| a.len())
-                .or_else(|| v.as_object().map(|o| o.len()))
+        .get("total_files")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .or_else(|| {
+            val.get("files").and_then(|v| {
+                v.as_array()
+                    .map(|a| a.len())
+                    .or_else(|| v.as_object().map(|o| o.len()))
+            })
         })
         .or_else(|| {
             val.get("file_count")
@@ -932,12 +936,17 @@ fn parse_deepwiki_counts(graph_path: &Path) -> (usize, usize) {
         })
         .unwrap_or(0);
     let symbols = val
-        .get("symbols")
-        .or_else(|| val.get("nodes"))
-        .and_then(|v| {
-            v.as_array()
-                .map(|a| a.len())
-                .or_else(|| v.as_object().map(|o| o.len()))
+        .get("total_symbols")
+        .and_then(|v| v.as_u64())
+        .map(|n| n as usize)
+        .or_else(|| {
+            val.get("symbols")
+                .or_else(|| val.get("nodes"))
+                .and_then(|v| {
+                    v.as_array()
+                        .map(|a| a.len())
+                        .or_else(|| v.as_object().map(|o| o.len()))
+                })
         })
         .or_else(|| {
             val.get("symbol_count")
@@ -999,25 +1008,36 @@ fn git_head_sha(repo_dir: &Path) -> anyhow::Result<String> {
 
 fn format_modified_file(full_path: &Path) -> bool {
     let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let status = match ext {
+    let output = match ext {
         "rs" => std::process::Command::new(rustfmt_binary())
             .args(["--edition", "2021"])
             .arg(full_path)
-            .status()
+            .output()
             .ok(),
         "py" => std::process::Command::new("ruff")
             .arg("format")
             .arg(full_path)
-            .status()
+            .output()
             .ok(),
         "go" => std::process::Command::new("gofmt")
             .arg("-w")
             .arg(full_path)
-            .status()
+            .output()
             .ok(),
         _ => return false,
     };
-    status.is_some_and(|s| s.success())
+    match output {
+        Some(out) if out.status.success() => true,
+        Some(out) => {
+            tracing::warn!(
+                path = %full_path.display(),
+                stderr = %String::from_utf8_lossy(&out.stderr),
+                "Offline formatter exited non-zero"
+            );
+            false
+        }
+        None => false,
+    }
 }
 
 fn check_rust_format(repo_dir: &Path, touched_files: &[String]) -> anyhow::Result<bool> {
@@ -1221,16 +1241,27 @@ pub fn create_mission_workflow_with_clients(
     type MissionArtifactsMap = std::collections::HashMap<String, Vec<(String, String)>>;
     let mission_artifacts: Arc<tokio::sync::RwLock<MissionArtifactsMap>> =
         Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+    let mission_fetch_cache: Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, serde_json::Value>>,
+    > = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+    let mission_exec_cache: Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, serde_json::Value>>,
+    > = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+    let mission_review_cache: Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, serde_json::Value>>,
+    > = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
 
     // 0. Full-Clone Repo Fetch, Shared Workspace Archive & Incremental AST Cache (Stage 1)
     let gh_client_fetch = gh_client.clone();
     let ws_cell_fetch = workspace_store_cell.clone();
     let repo_fetch_sem_task = repo_fetch_sem.clone();
+    let mission_fetch_cache_fetch = mission_fetch_cache.clone();
     let repo_fetch_task = hatchet
         .task("repo-fetch", move |input: MissionInput, ctx| {
             let gh_client = gh_client_fetch.clone();
             let ws_cell = ws_cell_fetch.clone();
             let sem = repo_fetch_sem_task.clone();
+            let mission_fetch_cache = mission_fetch_cache_fetch.clone();
             let mission_id = input
                 .mission_id
                 .clone()
@@ -1402,7 +1433,7 @@ pub fn create_mission_workflow_with_clients(
                     ))
                     .await;
 
-                Ok(serde_json::json!({
+                let fetch_result = serde_json::json!({
                     "status": "ready",
                     "repository": repo,
                     "owner": owner,
@@ -1414,7 +1445,12 @@ pub fn create_mission_workflow_with_clients(
                     "ast_cache_hit": ast_cache_hit,
                     "toolchain": toolchain,
                     "local_repo_path": repo_dir.to_string_lossy(),
-                }))
+                });
+                mission_fetch_cache
+                    .write()
+                    .await
+                    .insert(mission_id.clone(), fetch_result.clone());
+                Ok(fetch_result)
             })
         })
         .execution_timeout(std::time::Duration::from_secs(600))
@@ -1545,6 +1581,8 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_code = gl_client.clone();
     let gh_client_code = gh_client.clone();
     let mission_artifacts_code = mission_artifacts.clone();
+    let mission_fetch_cache_code = mission_fetch_cache.clone();
+    let mission_exec_cache_code = mission_exec_cache.clone();
     let ws_cell_code = workspace_store_cell.clone();
     let code_task = hatchet
         .task("zeroclaw-execute", move |input: MissionInput, ctx| {
@@ -1554,6 +1592,8 @@ pub fn create_mission_workflow_with_clients(
             let gl_client = gl_client_code.clone();
             let gh_client = gh_client_code.clone();
             let mission_artifacts = mission_artifacts_code.clone();
+            let mission_fetch_cache = mission_fetch_cache_code.clone();
+            let mission_exec_cache = mission_exec_cache_code.clone();
             let ws_cell = ws_cell_code.clone();
             let mission_id = input
                 .mission_id
@@ -1571,29 +1611,40 @@ pub fn create_mission_workflow_with_clients(
 
                 let zeroclaw = ZeroClawAgent::new(mcp_client, aethalgard_client);
 
-                // Resolve local full-clone repository dir from repo-fetch or restore from MinIO
-                let fetch_out = ctx
-                    .parent_output("repo-fetch")
-                    .await
-                    .unwrap_or_else(|_| serde_json::json!({}));
+                // Resolve local full-clone repository dir from Hatchet parent_output, in-process cache,
+                // local mission dir, or multi-node restore from MinIO base archive.
+                let fetch_out = match ctx.parent_output("repo-fetch").await {
+                    Ok(v) if v.get("local_repo_path").is_some() => v,
+                    _ => mission_fetch_cache
+                        .read()
+                        .await
+                        .get(&mission_id)
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                };
                 let ws_store = get_workspace_store(&ws_cell).await;
+                let default_repo_dir = mission_root_dir(&mission_id).join("repo");
                 let mut local_repo_dir: Option<PathBuf> = fetch_out["local_repo_path"]
                     .as_str()
                     .map(PathBuf::from)
-                    .filter(|p| p.exists());
+                    .filter(|p| p.exists())
+                    .or_else(|| default_repo_dir.exists().then_some(default_repo_dir.clone()));
                 if local_repo_dir.is_none()
-                    && let (Some(store), Some(owner), Some(repo_name), Some(base_sha)) = (
-                        ws_store.as_ref(),
-                        fetch_out["owner"].as_str(),
-                        fetch_out["repo_name"].as_str(),
-                        fetch_out["base_sha"].as_str(),
-                    )
+                    && let Some(store) = ws_store.as_ref()
+                    && let Some((owner, repo_name)) = split_owner_repo(target_repo_check)
                 {
-                    let restore_dir = mission_root_dir(&mission_id).join("repo");
-                    if let Ok(bytes) = store.get_base_repo_archive(owner, repo_name, base_sha).await
-                        && extract_archive_zst(&bytes, &restore_dir).is_ok()
+                    let base_sha = if let Some(s) = fetch_out["base_sha"].as_str() {
+                        Some(s.to_string())
+                    } else if let Some(gh) = gh_client.as_ref() {
+                        gh.get_branch_head_sha(target_repo_check, "main").await.ok()
+                    } else {
+                        None
+                    };
+                    if let Some(ref sha) = base_sha
+                        && let Ok(bytes) = store.get_base_repo_archive(owner, repo_name, sha).await
+                        && extract_archive_zst(&bytes, &default_repo_dir).is_ok()
                     {
-                        local_repo_dir = Some(restore_dir);
+                        local_repo_dir = Some(default_repo_dir.clone());
                     }
                 }
 
@@ -1718,7 +1769,15 @@ pub fn create_mission_workflow_with_clients(
 
                         let mut existing_files = std::collections::HashMap::new();
                         let target_repo = input.repository.as_deref().unwrap_or("");
-                        for target_path in &task.target_files {
+                        let mut prefetch_targets = task.target_files.clone();
+                        for extracted in
+                            RustantAgent::extract_target_files_from_goal(&task.description)
+                        {
+                            if !prefetch_targets.contains(&extracted) {
+                                prefetch_targets.push(extracted);
+                            }
+                        }
+                        for target_path in &prefetch_targets {
                             let rel = target_path.trim_start_matches("./");
                             if let Some(ref repo_dir) = local_repo_dir
                                 && let Ok(content) = std::fs::read_to_string(repo_dir.join(rel))
@@ -2115,6 +2174,10 @@ pub fn create_mission_workflow_with_clients(
                         .await
                         .insert(mission_id.clone(), extracted_for_cache);
                 }
+                mission_exec_cache
+                    .write()
+                    .await
+                    .insert(mission_id.clone(), result_val.clone());
 
                 Ok(result_val)
             })
@@ -2304,6 +2367,8 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_val = gl_client.clone();
     let gh_client_val = gh_client.clone();
     let ws_cell_val = workspace_store_cell.clone();
+    let mission_fetch_cache_val = mission_fetch_cache.clone();
+    let mission_exec_cache_val = mission_exec_cache.clone();
     let validation_sem_task = validation_sem.clone();
     let validation_task = hatchet
         .task("zeroclaw-validate", move |input: MissionInput, ctx| {
@@ -2313,6 +2378,8 @@ pub fn create_mission_workflow_with_clients(
             let gl_client = gl_client_val.clone();
             let gh_client = gh_client_val.clone();
             let ws_cell = ws_cell_val.clone();
+            let mission_fetch_cache = mission_fetch_cache_val.clone();
+            let mission_exec_cache = mission_exec_cache_val.clone();
             let val_sem = validation_sem_task.clone();
             let mission_id = input
                 .mission_id
@@ -2328,14 +2395,24 @@ pub fn create_mission_workflow_with_clients(
                     .publish_thought(&mission_id, "Starting validation phase...", "zeroclaw")
                     .await?;
 
-                let fetch_out = ctx
-                    .parent_output("repo-fetch")
-                    .await
-                    .unwrap_or_else(|_| serde_json::json!({}));
-                let exec_out = ctx
-                    .parent_output("zeroclaw-execute")
-                    .await
-                    .unwrap_or_else(|_| serde_json::json!({}));
+                let fetch_out = match ctx.parent_output("repo-fetch").await {
+                    Ok(v) if v.get("local_repo_path").is_some() => v,
+                    _ => mission_fetch_cache
+                        .read()
+                        .await
+                        .get(&mission_id)
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                };
+                let exec_out = match ctx.parent_output("zeroclaw-execute").await {
+                    Ok(v) if v.get("artifacts").is_some() => v,
+                    _ => mission_exec_cache
+                        .read()
+                        .await
+                        .get(&mission_id)
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                };
                 let touched_files: Vec<String> = exec_out["touched_files"]
                     .as_array()
                     .map(|a| {
@@ -2635,6 +2712,7 @@ pub fn create_mission_workflow_with_clients(
     let gh_client_rev = gh_client.clone();
     let stop_store_rev = shared_stop_store.clone();
     let mission_artifacts_rev = mission_artifacts.clone();
+    let mission_review_cache_rev = mission_review_cache.clone();
     let ws_cell_rev = workspace_store_cell.clone();
     let review_task = hatchet
         .task("rustant-review", move |input: MissionInput, ctx| {
@@ -2645,6 +2723,7 @@ pub fn create_mission_workflow_with_clients(
             let gh_client = gh_client_rev.clone();
             let stop_store = stop_store_rev.clone();
             let mission_artifacts = mission_artifacts_rev.clone();
+            let mission_review_cache = mission_review_cache_rev.clone();
             let ws_cell = ws_cell_rev.clone();
             let mission_id = input
                 .mission_id
@@ -2687,6 +2766,10 @@ pub fn create_mission_workflow_with_clients(
                     }
                 };
                 let review = rustant.review_mission(&mission_id, &review_diff).await?;
+                mission_review_cache
+                    .write()
+                    .await
+                    .insert(mission_id.clone(), review.clone());
                 kafka_client
                     .publish_thought(&mission_id, "Review completed", "rustant")
                     .await?;
@@ -2717,6 +2800,9 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_deliv = gl_client.clone();
     let gh_client_deliv = gh_client.clone();
     let mission_artifacts_deliv = mission_artifacts.clone();
+    let mission_fetch_cache_deliv = mission_fetch_cache.clone();
+    let mission_exec_cache_deliv = mission_exec_cache.clone();
+    let mission_review_cache_deliv = mission_review_cache.clone();
     let ws_cell_deliv = workspace_store_cell.clone();
     let delivery_task = hatchet
         .task("factory-deliver", move |input: MissionInput, ctx| {
@@ -2725,6 +2811,9 @@ pub fn create_mission_workflow_with_clients(
             let gl_client = gl_client_deliv.clone();
             let gh_client = gh_client_deliv.clone();
             let mission_artifacts = mission_artifacts_deliv.clone();
+            let mission_fetch_cache = mission_fetch_cache_deliv.clone();
+            let mission_exec_cache = mission_exec_cache_deliv.clone();
+            let mission_review_cache = mission_review_cache_deliv.clone();
             let ws_cell = ws_cell_deliv.clone();
             let mission_id = input
                 .mission_id
@@ -2740,39 +2829,44 @@ pub fn create_mission_workflow_with_clients(
                     anyhow::bail!(reason);
                 }
 
+                let cached_review = mission_review_cache.write().await.remove(&mission_id);
                 let review_res = match ctx.parent_output("rustant-review").await {
                     Ok(val) if val.get("content").is_some() => val,
-                    _ => {
-                        let rustant = RustantAgent::new(mcp_client.clone(), r2r_client_clone_deliver);
-                        let review_diff = if let Some(store) = get_workspace_store(&ws_cell).await
-                            && let Ok(bytes) = store.get_mission_patch(&mission_id).await
-                            && let Ok(patch) = String::from_utf8(bytes)
-                            && !patch.trim().is_empty()
-                        {
-                            patch
-                        } else {
-                            match ctx.parent_output("zeroclaw-execute").await {
-                                Ok(val) => val["changes_patch"]
-                                    .as_str()
-                                    .filter(|s| !s.trim().is_empty())
-                                    .map(str::to_string)
-                                    .unwrap_or_else(|| {
-                                        serde_json::to_string(&val)
-                                            .unwrap_or_else(|_| val.to_string())
-                                    }),
-                                Err(_) => {
-                                    let cached = mission_artifacts
-                                        .read()
-                                        .await
-                                        .get(&mission_id)
-                                        .cloned()
-                                        .unwrap_or_default();
-                                    serde_json::to_string(&cached).unwrap_or_default()
+                    _ => match cached_review {
+                        Some(val) if val.get("content").is_some() => val,
+                        _ => {
+                            let rustant =
+                                RustantAgent::new(mcp_client.clone(), r2r_client_clone_deliver);
+                            let review_diff = if let Some(store) = get_workspace_store(&ws_cell).await
+                                && let Ok(bytes) = store.get_mission_patch(&mission_id).await
+                                && let Ok(patch) = String::from_utf8(bytes)
+                                && !patch.trim().is_empty()
+                            {
+                                patch
+                            } else {
+                                match ctx.parent_output("zeroclaw-execute").await {
+                                    Ok(val) => val["changes_patch"]
+                                        .as_str()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| {
+                                            serde_json::to_string(&val)
+                                                .unwrap_or_else(|_| val.to_string())
+                                        }),
+                                    Err(_) => {
+                                        let cached = mission_artifacts
+                                            .read()
+                                            .await
+                                            .get(&mission_id)
+                                            .cloned()
+                                            .unwrap_or_default();
+                                        serde_json::to_string(&cached).unwrap_or_default()
+                                    }
                                 }
-                            }
-                        };
-                        rustant.review_mission(&mission_id, &review_diff).await?
-                    }
+                            };
+                            rustant.review_mission(&mission_id, &review_diff).await?
+                        }
+                    },
                 };
 
                 let mut is_approved = false;
@@ -3064,6 +3158,8 @@ pub fn create_mission_workflow_with_clients(
                         )
                     });
 
+                    mission_fetch_cache.write().await.remove(&mission_id);
+                    mission_exec_cache.write().await.remove(&mission_id);
                     let _ = std::fs::remove_dir_all(mission_root_dir(&mission_id));
                     Ok(MissionOutput {
                         mission_id: mission_id.clone(),
@@ -3387,6 +3483,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parse_deepwiki_counts(&graph), (2, 3));
+        let dw_graph = root.join("deepwiki_graph.json");
+        std::fs::write(&dw_graph, r#"{"total_files":48,"total_symbols":160}"#).unwrap();
+        assert_eq!(parse_deepwiki_counts(&dw_graph), (48, 160));
         assert_eq!(parse_deepwiki_counts(&root.join("missing.json")), (0, 0));
 
         std::fs::write(root.join("Cargo.lock"), "version = 3\n").unwrap();

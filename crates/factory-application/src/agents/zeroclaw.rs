@@ -356,6 +356,94 @@ impl ZeroClawAgent {
         Some(slice)
     }
 
+    fn collect_related_repo_context(
+        repo_dir: &std::path::Path,
+        file_path: &str,
+        existing_content: &str,
+    ) -> String {
+        const MAX_MANIFEST_CHARS: usize = 2000;
+        const MAX_TOTAL_CHARS: usize = 8000;
+        const MAX_IMPORTED_FILES: usize = 4;
+        const MAX_MODULE_LINES: usize = 90;
+
+        let mut sections: Vec<String> = Vec::new();
+        let mut total_chars = 0usize;
+
+        for manifest in ["Cargo.toml", "pyproject.toml", "package.json", "go.mod"] {
+            let p = repo_dir.join(manifest);
+            if let Ok(raw) = std::fs::read_to_string(&p) {
+                let snippet: String = raw.chars().take(MAX_MANIFEST_CHARS).collect();
+                let block = format!("### Project manifest: `{manifest}`\n```\n{snippet}\n```");
+                total_chars += block.len();
+                sections.push(block);
+                break;
+            }
+        }
+
+        if file_path.ends_with(".rs") {
+            let mut seen = std::collections::HashSet::new();
+            let mut included = 0usize;
+            for line in existing_content.lines() {
+                if included >= MAX_IMPORTED_FILES || total_chars >= MAX_TOTAL_CHARS {
+                    break;
+                }
+                let trimmed = line.trim();
+                let Some(rest) = trimmed.strip_prefix("use crate::") else {
+                    continue;
+                };
+                let path_part = rest.split(['{', ';', ' ']).next().unwrap_or("").trim();
+                let raw_segs: Vec<&str> = path_part
+                    .split("::")
+                    .filter(|s| !s.is_empty() && *s != "*")
+                    .collect();
+                if raw_segs.is_empty() {
+                    continue;
+                }
+                // Drop trailing type/function identifier when capitalized or likely an item name.
+                let module_segs = if raw_segs.len() > 1 {
+                    &raw_segs[..raw_segs.len() - 1]
+                } else {
+                    &raw_segs[..]
+                };
+                let rel_stem = module_segs.join("/");
+                if !seen.insert(rel_stem.clone()) {
+                    continue;
+                }
+                let mut candidates = vec![
+                    format!("src/{rel_stem}.rs"),
+                    format!("src/{rel_stem}/mod.rs"),
+                ];
+                if module_segs.len() > 1 {
+                    candidates.push(format!("src/{}.rs", module_segs[0]));
+                }
+                for cand in candidates {
+                    let full = repo_dir.join(&cand);
+                    if let Ok(src) = std::fs::read_to_string(&full) {
+                        let excerpt: String = src
+                            .lines()
+                            .take(MAX_MODULE_LINES)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        let remaining = MAX_TOTAL_CHARS.saturating_sub(total_chars);
+                        if remaining == 0 {
+                            break;
+                        }
+                        let trimmed_excerpt: String = excerpt.chars().take(remaining).collect();
+                        let block = format!(
+                            "### Imported module: `{cand}`\n```rust\n{trimmed_excerpt}\n```"
+                        );
+                        total_chars += block.len();
+                        sections.push(block);
+                        included += 1;
+                        break;
+                    }
+                }
+            }
+        }
+
+        sections.join("\n\n")
+    }
+
     async fn synthesize_code_with_llm(
         mission_id: &str,
         task: &factory_core::SddTaskItem,
@@ -390,11 +478,22 @@ impl ZeroClawAgent {
                 desc = task.description
             ),
         };
-        let user_prompt = match existing_content
-            .and_then(|c| Self::extract_deepwiki_slice(mission_id, repo_dir, file_path, c))
-        {
-            Some(slice) => format!("{slice}\n\n{user_prompt}"),
-            None => user_prompt,
+        let mut context_blocks: Vec<String> = Vec::new();
+        if let Some(c) = existing_content {
+            if let Some(slice) = Self::extract_deepwiki_slice(mission_id, repo_dir, file_path, c) {
+                context_blocks.push(slice);
+            }
+            if let Some(dir) = repo_dir.filter(|d| d.exists()) {
+                let related = Self::collect_related_repo_context(dir, file_path, c);
+                if !related.is_empty() {
+                    context_blocks.push(related);
+                }
+            }
+        }
+        let user_prompt = if context_blocks.is_empty() {
+            user_prompt
+        } else {
+            format!("{}\n\n{user_prompt}", context_blocks.join("\n\n"))
         };
 
         let url = format!("{}/chat/completions", api_base.trim_end_matches('/'));
@@ -523,7 +622,13 @@ impl ZeroClawAgent {
         let mut artifacts: Vec<Value> = Vec::with_capacity(effective_targets.len());
         for p in &effective_targets {
             if Self::is_code_target_file(p) {
-                let existing = existing_files.get(p).map(String::as_str);
+                let disk_existing = worktree_path.and_then(|dir| {
+                    std::fs::read_to_string(dir.join(p.trim_start_matches("./"))).ok()
+                });
+                let existing = existing_files
+                    .get(p)
+                    .map(String::as_str)
+                    .or(disk_existing.as_deref());
                 artifacts.push(
                     Self::synthesize_code_with_llm(mission_id, task, p, existing, worktree_path)
                         .await?,
@@ -916,5 +1021,24 @@ mod tests_only_goal_tests {
         assert!(block.starts_with("#[cfg(test)]"));
         assert!(!block.contains("fn prod"));
         assert!(ZeroClawAgent::extract_cfg_test_block("fn prod() {}").is_none());
+    }
+
+    #[test]
+    fn collects_manifest_and_imported_module_context_gracefully() {
+        let dir = std::env::temp_dir().join(format!("zc-ctx-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/application")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        std::fs::write(
+            dir.join("src/application/dtos.rs"),
+            "pub struct Input { pub model: String }\n",
+        )
+        .unwrap();
+        let src = "use crate::application::dtos::Input;\nuse crate::missing::mod_name::Foo;\npub fn run(_: Input) {}\n";
+        let ctx = ZeroClawAgent::collect_related_repo_context(&dir, "src/lib.rs", src);
+        assert!(ctx.contains("Cargo.toml"));
+        assert!(ctx.contains("src/application/dtos.rs"));
+        assert!(ctx.contains("pub struct Input"));
+        assert!(!ctx.contains("missing/mod_name"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
