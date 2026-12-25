@@ -3350,6 +3350,129 @@ mod tests {
         ));
         assert!(is_docs_only_goal("Update README documentation"));
     }
+
+    #[test]
+    fn test_v3_repo_and_mission_helpers() {
+        assert_eq!(
+            split_owner_repo("lgcorzo/fastapi-autogen-team"),
+            Some(("lgcorzo", "fastapi-autogen-team"))
+        );
+        assert_eq!(
+            split_owner_repo(" /lgcorzo/demo/ "),
+            Some(("lgcorzo", "demo"))
+        );
+        assert_eq!(split_owner_repo("invalid"), None);
+        assert_eq!(split_owner_repo("../evil/repo"), None);
+        assert_eq!(split_owner_repo("a/b/c"), None);
+
+        let dir = mission_root_dir("m-123/../../etc");
+        let leaf = dir.file_name().unwrap().to_string_lossy();
+        assert!(!leaf.contains('/'));
+        assert!(leaf.starts_with("m-123"));
+
+        let _ = has_s3_endpoint_env();
+        assert!(!deepwiki_binary().is_empty());
+        assert!(!rustfmt_binary().is_empty());
+    }
+
+    #[test]
+    fn test_v3_deepwiki_counts_lockfile_hash_and_git_diff() {
+        let root = std::env::temp_dir().join(format!("dg-v3-helper-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let graph = root.join("graph.json");
+        std::fs::write(
+            &graph,
+            r#"{"files":["a.rs","b.rs"],"symbols":["fn_a","fn_b","fn_c"]}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_deepwiki_counts(&graph), (2, 3));
+        assert_eq!(parse_deepwiki_counts(&root.join("missing.json")), (0, 0));
+
+        std::fs::write(root.join("Cargo.lock"), "version = 3\n").unwrap();
+        let h_rust = compute_lockfile_hash(&root, "rust").expect("rust lock hash");
+        assert_eq!(h_rust.len(), 64);
+        assert!(compute_lockfile_hash(&root, "unknown").is_none());
+        std::fs::write(root.join("requirements.txt"), "pytest\n").unwrap();
+        assert!(compute_lockfile_hash(&root, "python").is_some());
+        std::fs::write(root.join("package-lock.json"), "{}").unwrap();
+        assert!(compute_lockfile_hash(&root, "node").is_some());
+        std::fs::write(root.join("go.sum"), "example\n").unwrap();
+        assert!(compute_lockfile_hash(&root, "go").is_some());
+
+        let init_ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&root)
+            .status()
+            .is_ok_and(|s| s.success());
+        if init_ok {
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["config", "user.email", "ci@example.com"])
+                .status();
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["config", "user.name", "CI"])
+                .status();
+            let rs_file = root.join("lib.rs");
+            std::fs::write(&rs_file, "pub fn add(a: i32, b: i32) -> i32 { a + b }\n").unwrap();
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["add", "lib.rs"])
+                .status();
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["commit", "-q", "-m", "init"])
+                .status();
+            assert_eq!(git_head_sha(&root).unwrap().len(), 40);
+
+            std::fs::write(
+                &rs_file,
+                "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+            )
+            .unwrap();
+            let diff = compute_git_diff(&root, &["lib.rs".to_string()]);
+            assert!(diff.contains("lib.rs"));
+            assert!(!format_modified_file(&root.join("README.md")));
+            let _ = format_modified_file(&rs_file);
+            assert!(check_rust_format(&root, &["lib.rs".to_string()]).is_ok());
+            assert!(check_rust_format(&root, &[]).unwrap());
+        }
+
+        let zstd_ok = std::process::Command::new("zstd")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if zstd_ok {
+            let src_json = root.join("sample.json");
+            std::fs::write(&src_json, r#"{"ok":true}"#).unwrap();
+            let compressed = compress_file_zst(&src_json).unwrap();
+            let dest_json = root.join("restored.json");
+            decompress_zst_to_file(&compressed, &dest_json).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&dest_json).unwrap(),
+                r#"{"ok":true}"#
+            );
+
+            let archive_src = root.join("src_dir");
+            let archive_dst = root.join("dst_dir");
+            std::fs::create_dir_all(&archive_src).unwrap();
+            std::fs::write(archive_src.join("hello.txt"), "dark-gravity").unwrap();
+            let tar_path = root.join("bundle.tar.zst");
+            let bytes = archive_dir_zst(&archive_src, &tar_path).unwrap();
+            extract_archive_zst(&bytes, &archive_dst).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(archive_dst.join("hello.txt")).unwrap(),
+                "dark-gravity"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
 fn extract_delivery_artifacts(exec_out: &serde_json::Value) -> Vec<(String, String)> {

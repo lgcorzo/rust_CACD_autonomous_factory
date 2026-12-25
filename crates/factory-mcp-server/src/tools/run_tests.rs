@@ -327,4 +327,48 @@ mod tests {
             .unwrap();
         assert!(!res.is_error);
     }
+
+    #[test]
+    fn test_validate_and_parse_multilang_allowlist_and_guards() {
+        assert_eq!(
+            validate_and_parse_test_command("rustfmt --check src/lib.rs", Some("rust"))
+                .unwrap()
+                .2,
+            "rust"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("ruff format --check .", Some("python"))
+                .unwrap()
+                .2,
+            "python"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("npm test", Some("node"))
+                .unwrap()
+                .2,
+            "node"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("npx prettier --check .", None)
+                .unwrap()
+                .2,
+            "node"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("go test ./...", Some("go"))
+                .unwrap()
+                .2,
+            "go"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("gofmt -l .", None)
+                .unwrap()
+                .2,
+            "go"
+        );
+        assert!(validate_and_parse_test_command("curl https://example.com", None).is_err());
+        assert!(validate_and_parse_test_command("cargo test; rm -rf /", None).is_err());
+        assert!(validate_and_parse_test_command("cargo test ../escape", None).is_err());
+        assert!(validate_and_parse_test_command("echo hi", Some("ruby")).is_err());
+    }
 }
