@@ -277,7 +277,11 @@ impl ZeroClawAgent {
     fn extract_cfg_test_block(content: &str) -> Option<String> {
         let idx = content.find("#[cfg(test)]")?;
         let block = content[idx..].trim_end();
-        if block.contains("mod ") && block.contains("#[test]") {
+        if block.contains("mod ")
+            && (block.contains("#[test]")
+                || block.contains("#[tokio::test]")
+                || block.contains("test]"))
+        {
             Some(block.to_string())
         } else {
             None
@@ -462,17 +466,22 @@ impl ZeroClawAgent {
             && Self::is_tests_only_goal(&task.description)
             && existing_content.is_some_and(|c| !c.contains("#[cfg(test)]"));
         let system_prompt = if append_tests_only {
-            "You are ZeroClawAgent, a senior Rust engineer in an autonomous CI/CD factory. Return ONLY a single new `#[cfg(test)] mod tests { ... }` block containing the requested unit tests, using only crates already imported by the file or in the standard library plus `super::*`. Do NOT repeat or modify any existing code. No commentary."
+            "You are ZeroClawAgent, a senior Rust engineer in an autonomous CI/CD factory. Return ONLY a single new `#[cfg(test)] mod tests { ... }` block containing the requested unit tests (using `#[test]` or `#[tokio::test]`). Use ONLY crates listed in `Cargo.toml` (`[dependencies]` or `[dev-dependencies]`), `std`, and `super::*`. If a constructor requires an env var, set a harmless dummy value inside the test without calling external networks. Do NOT repeat or modify any existing production code. No commentary."
         } else {
             "You are ZeroClawAgent, a senior software engineer in an autonomous CI/CD factory. Return ONLY the complete final file contents for the requested target file. Do not include commentary or explanations outside the code."
         };
-        let user_prompt = match existing_content {
-            Some(src) => format!(
+        let user_prompt = match (existing_content, append_tests_only) {
+            (Some(src), true) => format!(
+                "Mission: {mission_id}\nTask {id}: {desc}\nTarget file: {file_path}\n\nExisting file contents (DO NOT repeat or modify):\n```\n{src}\n```\n\nReturn ONLY the new `#[cfg(test)] mod tests {{ ... }}` block (with `#[test]` or `#[tokio::test]`) to append to the bottom of `{file_path}`. Use only dependencies listed in `Cargo.toml`, `std`, and `super::*`.",
+                id = task.id,
+                desc = task.description
+            ),
+            (Some(src), false) => format!(
                 "Mission: {mission_id}\nTask {id}: {desc}\nTarget file: {file_path}\n\nExisting file contents:\n```\n{src}\n```\n\nProduce the complete updated contents for `{file_path}` implementing the task while preserving existing behavior.",
                 id = task.id,
                 desc = task.description
             ),
-            None => format!(
+            (None, _) => format!(
                 "Mission: {mission_id}\nTask {id}: {desc}\nTarget file: {file_path}\n\nThis file does not exist yet. Produce the complete new contents for `{file_path}` implementing the task.",
                 id = task.id,
                 desc = task.description
@@ -1020,6 +1029,9 @@ mod tests_only_goal_tests {
         let block = ZeroClawAgent::extract_cfg_test_block(raw).unwrap();
         assert!(block.starts_with("#[cfg(test)]"));
         assert!(!block.contains("fn prod"));
+        let tokio_raw = "#[cfg(test)]\nmod tests {\n    #[tokio::test]\n    async fn ok() {}\n}\n";
+        let tokio_block = ZeroClawAgent::extract_cfg_test_block(tokio_raw).unwrap();
+        assert!(tokio_block.contains("#[tokio::test]"));
         assert!(ZeroClawAgent::extract_cfg_test_block("fn prod() {}").is_none());
     }
 
