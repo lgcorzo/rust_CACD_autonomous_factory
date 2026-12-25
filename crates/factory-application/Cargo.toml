@@ -28,6 +28,7 @@ async-openai = { version = "0.43.0", features = ["full"] }
 rdkafka = { workspace = true }
 zeroize = "1.8.1"
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+base64 = "0.23"
 rand = "0.10"
 sha2 = "0.11"
 fs2 = "0.4"

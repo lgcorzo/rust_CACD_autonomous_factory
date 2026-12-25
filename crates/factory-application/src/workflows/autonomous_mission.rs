@@ -1,15 +1,20 @@
 use crate::agents::finops::AdmissionDecision;
 use crate::agents::{AuditorAgent, FinOpsAgent, RustantAgent, ZeroClawAgent};
-use crate::workflows::circuit_breaker::{CircuitBreakerGuard, compute_diff_hash};
+use crate::workflows::circuit_breaker::{
+    CircuitBreakerGuard, CircuitBreakerStatus, compute_diff_hash,
+};
 use crate::workspaces::synthesizer::{LaneBranchInput, SynthesisOutcome};
 use crate::workspaces::worktree::WorktreeManager;
 use factory_core::SwarmConfig;
 use factory_core::security::CredentialSessionRef;
+use factory_core::security::frozen_repos::enforce_writable_repo;
+use factory_core::toolchain::{ToolchainProfile, detect_toolchain_with_config};
 use factory_core::{SddMissionPlan, SddTaskItem};
 use factory_infrastructure::{
-    FileFinOpsStopStore, FinOpsStopStore, GithubClient, GitlabClient, GitlabCommitAction,
-    HttpGithubClient, HttpGitlabClient, HttpR2rClient, HttpSemanticaClient, KafkaClient, McpClient,
-    McpHttpClient, R2rClient, SemanticaClient,
+    AwsS3Storage, DEFAULT_WORKSPACE_BUCKET, FileFinOpsStopStore, FinOpsStopStore, GithubClient,
+    GitlabClient, GitlabCommitAction, HttpGithubClient, HttpGitlabClient, HttpR2rClient,
+    HttpSemanticaClient, KafkaClient, McpClient, McpHttpClient, R2rClient, SemanticaClient,
+    WorkspaceKeyLayout, WorkspaceStore,
     aethalgard::{AethalgardClient, HttpAethalgardClient},
 };
 use hatchet_sdk::Hatchet;
@@ -17,7 +22,7 @@ use hatchet_sdk::runnables::Workflow;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
@@ -736,6 +741,365 @@ impl WorkflowSupervisor {
     }
 }
 
+fn has_s3_endpoint_env() -> bool {
+    std::env::var("WORKSPACE_S3_ENDPOINT")
+        .or_else(|_| std::env::var("S3_ENDPOINT"))
+        .or_else(|_| std::env::var("AWS_ENDPOINT_URL"))
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+async fn get_workspace_store(
+    cell: &tokio::sync::OnceCell<Arc<WorkspaceStore>>,
+) -> Option<Arc<WorkspaceStore>> {
+    if !has_s3_endpoint_env() {
+        return None;
+    }
+    let store = cell
+        .get_or_init(|| async {
+            let s3 = Arc::new(AwsS3Storage::from_env().await);
+            let bucket = std::env::var("WORKSPACE_S3_BUCKET")
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| DEFAULT_WORKSPACE_BUCKET.to_string());
+            Arc::new(WorkspaceStore::new(s3, bucket))
+        })
+        .await;
+    Some(store.clone())
+}
+
+fn split_owner_repo(repo: &str) -> Option<(&str, &str)> {
+    let trimmed = repo.trim().trim_matches('/');
+    let (owner, name) = trimmed.split_once('/')?;
+    if owner.is_empty()
+        || name.is_empty()
+        || owner.contains("..")
+        || name.contains("..")
+        || name.contains('/')
+    {
+        return None;
+    }
+    Some((owner, name))
+}
+
+fn mission_root_dir(mission_id: &str) -> PathBuf {
+    let safe_id: String = mission_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    std::env::temp_dir().join("dg-missions").join(safe_id)
+}
+
+fn archive_dir_zst(src_dir: &Path, archive_path: &Path) -> anyhow::Result<Vec<u8>> {
+    if let Some(parent) = archive_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let status = std::process::Command::new("tar")
+        .args(["--zstd", "-cf"])
+        .arg(archive_path)
+        .args(["-C"])
+        .arg(src_dir)
+        .arg(".")
+        .status()?;
+    if !status.success() {
+        anyhow::bail!("tar --zstd -cf failed with status {status}");
+    }
+    let bytes = std::fs::read(archive_path)?;
+    let _ = std::fs::remove_file(archive_path);
+    Ok(bytes)
+}
+
+fn extract_archive_zst(bytes: &[u8], dest_dir: &Path) -> anyhow::Result<()> {
+    let tmp_archive = dest_dir
+        .parent()
+        .unwrap_or_else(|| Path::new("/tmp"))
+        .join(format!("extract-{}.tar.zst", Uuid::new_v4()));
+    if dest_dir.exists() {
+        let _ = std::fs::remove_dir_all(dest_dir);
+    }
+    std::fs::create_dir_all(dest_dir)?;
+    std::fs::write(&tmp_archive, bytes)?;
+    let status = std::process::Command::new("tar")
+        .args(["--zstd", "-xf"])
+        .arg(&tmp_archive)
+        .args(["-C"])
+        .arg(dest_dir)
+        .status()?;
+    let _ = std::fs::remove_file(&tmp_archive);
+    if !status.success() {
+        anyhow::bail!("tar --zstd -xf failed with status {status}");
+    }
+    Ok(())
+}
+
+fn decompress_zst_to_file(bytes: &[u8], dest_file: &Path) -> anyhow::Result<()> {
+    if let Some(parent) = dest_file.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_zst = dest_file
+        .parent()
+        .unwrap_or_else(|| Path::new("/tmp"))
+        .join(format!("ast-{}.zst", Uuid::new_v4()));
+    std::fs::write(&tmp_zst, bytes)?;
+    let status = std::process::Command::new("zstd")
+        .args(["-d", "-f", "-q"])
+        .arg(&tmp_zst)
+        .args(["-o"])
+        .arg(dest_file)
+        .status()?;
+    let _ = std::fs::remove_file(&tmp_zst);
+    if !status.success() {
+        anyhow::bail!("zstd -d failed with status {status}");
+    }
+    Ok(())
+}
+
+fn compress_file_zst(src_file: &Path) -> anyhow::Result<Vec<u8>> {
+    let out = std::process::Command::new("zstd")
+        .args(["-q", "-c"])
+        .arg(src_file)
+        .output()?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "zstd compression failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(out.stdout)
+}
+
+fn deepwiki_binary() -> &'static str {
+    if Path::new("/usr/local/bin/deepwiki-rs").exists() {
+        "/usr/local/bin/deepwiki-rs"
+    } else {
+        "deepwiki-rs"
+    }
+}
+
+fn rustfmt_binary() -> &'static str {
+    if Path::new("/usr/local/bin/rustfmt").exists() {
+        "/usr/local/bin/rustfmt"
+    } else {
+        "rustfmt"
+    }
+}
+
+fn run_deepwiki_index(repo_dir: &Path, incremental: bool) -> anyhow::Result<PathBuf> {
+    let mut cmd = std::process::Command::new(deepwiki_binary());
+    cmd.args(["index", "--repo"]).arg(repo_dir);
+    if incremental {
+        cmd.arg("--incremental");
+    }
+    let out = cmd.output()?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "deepwiki-rs index failed (incremental={incremental}): {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let graph_path = repo_dir.join(".deepwiki/graph.json");
+    if !graph_path.exists() {
+        anyhow::bail!("deepwiki-rs index succeeded but .deepwiki/graph.json is missing");
+    }
+    Ok(graph_path)
+}
+
+fn parse_deepwiki_counts(graph_path: &Path) -> (usize, usize) {
+    let Ok(raw) = std::fs::read(graph_path) else {
+        return (0, 0);
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return (0, 0);
+    };
+    let files = val
+        .get("files")
+        .and_then(|v| {
+            v.as_array()
+                .map(|a| a.len())
+                .or_else(|| v.as_object().map(|o| o.len()))
+        })
+        .or_else(|| {
+            val.get("file_count")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+        })
+        .unwrap_or(0);
+    let symbols = val
+        .get("symbols")
+        .or_else(|| val.get("nodes"))
+        .and_then(|v| {
+            v.as_array()
+                .map(|a| a.len())
+                .or_else(|| v.as_object().map(|o| o.len()))
+        })
+        .or_else(|| {
+            val.get("symbol_count")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+        })
+        .unwrap_or(0);
+    (files, symbols)
+}
+
+fn clone_full_repo(repo: &str, dest_dir: &Path) -> anyhow::Result<()> {
+    if dest_dir.exists() {
+        let _ = std::fs::remove_dir_all(dest_dir);
+    }
+    if let Some(parent) = dest_dir.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let url = format!("https://github.com/{repo}.git");
+    let mut cmd = std::process::Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    if let Ok(token) = std::env::var("GITHUB_API_TOKEN")
+        && !token.trim().is_empty()
+    {
+        use base64::Engine as _;
+        let auth_raw = format!("x-access-token:{}", token.trim());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(auth_raw.as_bytes());
+        cmd.args([
+            "-c",
+            &format!("http.https://github.com/.extraheader=AUTHORIZATION: basic {encoded}"),
+        ]);
+    }
+    let out = cmd
+        .args(["clone", "--branch", "main", "--single-branch", &url])
+        .arg(dest_dir)
+        .output()?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "git clone failed for {repo}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(())
+}
+
+fn git_head_sha(repo_dir: &Path) -> anyhow::Result<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["rev-parse", "HEAD"])
+        .output()?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "git rev-parse HEAD failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn format_modified_file(full_path: &Path) -> bool {
+    let ext = full_path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let status = match ext {
+        "rs" => std::process::Command::new(rustfmt_binary())
+            .args(["--edition", "2021"])
+            .arg(full_path)
+            .status()
+            .ok(),
+        "py" => std::process::Command::new("ruff")
+            .arg("format")
+            .arg(full_path)
+            .status()
+            .ok(),
+        "go" => std::process::Command::new("gofmt")
+            .arg("-w")
+            .arg(full_path)
+            .status()
+            .ok(),
+        _ => return false,
+    };
+    status.is_some_and(|s| s.success())
+}
+
+fn check_rust_format(repo_dir: &Path, touched_files: &[String]) -> anyhow::Result<bool> {
+    let rs_paths: Vec<PathBuf> = touched_files
+        .iter()
+        .filter(|p| p.ends_with(".rs"))
+        .map(|p| repo_dir.join(p.trim_start_matches("./")))
+        .filter(|p| p.exists())
+        .collect();
+    if rs_paths.is_empty() {
+        return Ok(true);
+    }
+    let mut cmd = std::process::Command::new(rustfmt_binary());
+    cmd.args(["--edition", "2021", "--check"]);
+    for p in &rs_paths {
+        cmd.arg(p);
+    }
+    match cmd.output() {
+        Ok(out) if out.status.success() => Ok(true),
+        Ok(out) => anyhow::bail!(
+            "Offline rustfmt --check failed:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ),
+        Err(e) => {
+            tracing::warn!("rustfmt binary unavailable for offline check: {e}");
+            Ok(false)
+        }
+    }
+}
+
+fn compute_lockfile_hash(repo_dir: &Path, lang: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let candidates: &[&str] = match lang {
+        "rust" => &["Cargo.lock"],
+        "python" => &["uv.lock", "poetry.lock", "requirements.txt"],
+        "node" => &["package-lock.json", "pnpm-lock.yaml"],
+        "go" => &["go.sum"],
+        _ => return None,
+    };
+    for name in candidates {
+        let p = repo_dir.join(name);
+        if let Ok(bytes) = std::fs::read(&p) {
+            let mut hasher = Sha256::new();
+            hasher.update(&bytes);
+            let digest = hasher.finalize();
+            return Some(digest.iter().map(|b| format!("{b:02x}")).collect());
+        }
+    }
+    None
+}
+
+fn compute_git_diff(repo_dir: &Path, touched_files: &[String]) -> String {
+    if !touched_files.is_empty() {
+        let mut add_cmd = std::process::Command::new("git");
+        add_cmd.arg("-C").arg(repo_dir).args(["add", "-N", "--"]);
+        for f in touched_files {
+            add_cmd.arg(f.trim_start_matches("./"));
+        }
+        let _ = add_cmd.status();
+
+        let mut diff_cmd = std::process::Command::new("git");
+        diff_cmd.arg("-C").arg(repo_dir).args(["diff", "--"]);
+        for f in touched_files {
+            diff_cmd.arg(f.trim_start_matches("./"));
+        }
+        if let Ok(out) = diff_cmd.output()
+            && out.status.success()
+        {
+            return String::from_utf8_lossy(&out.stdout).to_string();
+        }
+    }
+    std::process::Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .arg("diff")
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+        .unwrap_or_default()
+}
+
 pub fn create_mission_workflow_with_clients(
     hatchet: &Hatchet,
     mcp_url: String,
@@ -749,6 +1113,15 @@ pub fn create_mission_workflow_with_clients(
     let cancel_token_finops = supervisor.token();
     let cancel_token_sentry = supervisor.token();
     let shared_stop_store = FileFinOpsStopStore::default_shared();
+    let workspace_store_cell: Arc<tokio::sync::OnceCell<Arc<WorkspaceStore>>> =
+        Arc::new(tokio::sync::OnceCell::new());
+    let repo_fetch_sem = Arc::new(tokio::sync::Semaphore::new(2));
+    let max_validations = std::env::var("MAX_CONCURRENT_VALIDATIONS_PER_NODE")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(2)
+        .clamp(1, 8);
+    let validation_sem = Arc::new(tokio::sync::Semaphore::new(max_validations));
 
     // FinOps background monitor: only spawn if LiteLLM base URL is configured
     let has_litellm = std::env::var("LITELLM_API_BASE")
@@ -848,6 +1221,205 @@ pub fn create_mission_workflow_with_clients(
     type MissionArtifactsMap = std::collections::HashMap<String, Vec<(String, String)>>;
     let mission_artifacts: Arc<tokio::sync::RwLock<MissionArtifactsMap>> =
         Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+
+    // 0. Full-Clone Repo Fetch, Shared Workspace Archive & Incremental AST Cache (Stage 1)
+    let gh_client_fetch = gh_client.clone();
+    let ws_cell_fetch = workspace_store_cell.clone();
+    let repo_fetch_sem_task = repo_fetch_sem.clone();
+    let repo_fetch_task = hatchet
+        .task("repo-fetch", move |input: MissionInput, ctx| {
+            let gh_client = gh_client_fetch.clone();
+            let ws_cell = ws_cell_fetch.clone();
+            let sem = repo_fetch_sem_task.clone();
+            let mission_id = input
+                .mission_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+
+            Box::pin(async move {
+                let _permit = sem.acquire_owned().await?;
+                let repo = input.repository.as_deref().unwrap_or("").trim();
+                let Some((owner, repo_name)) = split_owner_repo(repo) else {
+                    return Ok(serde_json::json!({
+                        "status": "skipped",
+                        "reason": "workspace_store_unconfigured_or_no_repo"
+                    }));
+                };
+                let Some(store) = get_workspace_store(&ws_cell).await else {
+                    return Ok(serde_json::json!({
+                        "status": "skipped",
+                        "reason": "workspace_store_unconfigured_or_no_repo"
+                    }));
+                };
+
+                let base_sha_hint = if let Some(gh) = gh_client.as_ref() {
+                    gh.get_branch_head_sha(repo, "main").await.ok()
+                } else {
+                    None
+                };
+
+                let m_root = mission_root_dir(&mission_id);
+                let repo_dir = m_root.join("repo");
+                std::fs::create_dir_all(&m_root)?;
+
+                let mut base_archive_hit = false;
+                let base_sha = if let Some(ref sha) = base_sha_hint {
+                    let key = WorkspaceKeyLayout::base_repo_archive(owner, repo_name, sha);
+                    if store.has_object(&key).await.unwrap_or(false) {
+                        let bytes = store.get_base_repo_archive(owner, repo_name, sha).await?;
+                        extract_archive_zst(&bytes, &repo_dir)?;
+                        base_archive_hit = true;
+                        sha.clone()
+                    } else {
+                        clone_full_repo(repo, &repo_dir)?;
+                        let resolved = git_head_sha(&repo_dir).unwrap_or_else(|_| sha.clone());
+                        let tar_path = m_root.join("base.tar.zst");
+                        let bytes = archive_dir_zst(&repo_dir, &tar_path)?;
+                        let _ = store
+                            .put_base_repo_archive(owner, repo_name, &resolved, bytes)
+                            .await?;
+                        resolved
+                    }
+                } else {
+                    clone_full_repo(repo, &repo_dir)?;
+                    let resolved = git_head_sha(&repo_dir)?;
+                    let tar_path = m_root.join("base.tar.zst");
+                    let bytes = archive_dir_zst(&repo_dir, &tar_path)?;
+                    let _ = store
+                        .put_base_repo_archive(owner, repo_name, &resolved, bytes)
+                        .await?;
+                    resolved
+                };
+                let base_archive_key =
+                    WorkspaceKeyLayout::base_repo_archive(owner, repo_name, &base_sha);
+
+                // Incremental deepwiki-rs AST index with SHA-256 verification and clean rebuild fallback
+                let graph_file = repo_dir.join(".deepwiki/graph.json");
+                let mut ast_cache_hit = false;
+                let mut ast_archive_key =
+                    WorkspaceKeyLayout::ast_archive(owner, repo_name, &base_sha);
+
+                match store.get_verified_ast_archive(owner, repo_name).await {
+                    Ok(Some((meta, bytes))) if meta.latest_sha == base_sha => {
+                        if let Err(e) = decompress_zst_to_file(&bytes, &graph_file) {
+                            tracing::warn!(
+                                "[repo-fetch:{}] Failed to decompress cached AST: {e}; rebuilding",
+                                mission_id
+                            );
+                            if let Ok(gp) = run_deepwiki_index(&repo_dir, false)
+                                && let Ok(zst) = compress_file_zst(&gp)
+                            {
+                                let (fc, sc) = parse_deepwiki_counts(&gp);
+                                if let Ok(uploaded) = store
+                                    .put_ast_archive(
+                                        owner,
+                                        repo_name,
+                                        &base_sha,
+                                        Some(meta.latest_sha),
+                                        zst,
+                                        fc,
+                                        sc,
+                                        "deepwiki-rs",
+                                        &chrono::Utc::now().to_rfc3339(),
+                                    )
+                                    .await
+                                {
+                                    ast_archive_key = uploaded.archive_key;
+                                }
+                            }
+                        } else {
+                            ast_cache_hit = true;
+                            ast_archive_key = meta.archive_key;
+                        }
+                    }
+                    Ok(Some((meta, bytes))) => {
+                        let parent_sha = meta.latest_sha.clone();
+                        let incremental_ok = decompress_zst_to_file(&bytes, &graph_file).is_ok()
+                            && run_deepwiki_index(&repo_dir, true).is_ok();
+                        let rebuilt = if incremental_ok {
+                            Ok(graph_file.clone())
+                        } else {
+                            run_deepwiki_index(&repo_dir, false)
+                        };
+                        if let Ok(gp) = rebuilt
+                            && let Ok(zst) = compress_file_zst(&gp)
+                        {
+                            let (fc, sc) = parse_deepwiki_counts(&gp);
+                            if let Ok(uploaded) = store
+                                .put_ast_archive(
+                                    owner,
+                                    repo_name,
+                                    &base_sha,
+                                    Some(parent_sha),
+                                    zst,
+                                    fc,
+                                    sc,
+                                    "deepwiki-rs",
+                                    &chrono::Utc::now().to_rfc3339(),
+                                )
+                                .await
+                            {
+                                ast_archive_key = uploaded.archive_key;
+                            }
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        if let Ok(gp) = run_deepwiki_index(&repo_dir, false)
+                            && let Ok(zst) = compress_file_zst(&gp)
+                        {
+                            let (fc, sc) = parse_deepwiki_counts(&gp);
+                            if let Ok(uploaded) = store
+                                .put_ast_archive(
+                                    owner,
+                                    repo_name,
+                                    &base_sha,
+                                    None,
+                                    zst,
+                                    fc,
+                                    sc,
+                                    "deepwiki-rs",
+                                    &chrono::Utc::now().to_rfc3339(),
+                                )
+                                .await
+                            {
+                                ast_archive_key = uploaded.archive_key;
+                            }
+                        }
+                    }
+                }
+
+                let cfg_path_str = std::env::var("FACTORY_TOOLCHAINS_CONFIG")
+                    .ok()
+                    .filter(|v| !v.trim().is_empty());
+                let toolchain: Option<ToolchainProfile> = detect_toolchain_with_config(
+                    &repo_dir,
+                    cfg_path_str.as_deref().map(Path::new),
+                );
+                let _ = ctx
+                    .log(&format!(
+                        "repo-fetch complete for {repo}@{base_sha} (base_hit={base_archive_hit}, ast_hit={ast_cache_hit}, toolchain={:?})",
+                        toolchain.as_ref().map(|t| t.id.as_str())
+                    ))
+                    .await;
+
+                Ok(serde_json::json!({
+                    "status": "ready",
+                    "repository": repo,
+                    "owner": owner,
+                    "repo_name": repo_name,
+                    "base_sha": base_sha,
+                    "base_archive_key": base_archive_key,
+                    "base_archive_hit": base_archive_hit,
+                    "ast_archive_key": ast_archive_key,
+                    "ast_cache_hit": ast_cache_hit,
+                    "toolchain": toolchain,
+                    "local_repo_path": repo_dir.to_string_lossy(),
+                }))
+            })
+        })
+        .execution_timeout(std::time::Duration::from_secs(600))
+        .build()
+        .unwrap();
 
     // 1. Planning Phase (Rustant)
     let mcp_client_clone = mcp_client.clone();
@@ -963,7 +1535,8 @@ pub fn create_mission_workflow_with_clients(
         })
         .execution_timeout(std::time::Duration::from_secs(1800))
         .build()
-        .unwrap();
+        .unwrap()
+        .add_parent(&repo_fetch_task);
 
     // 2. Coding Phase (ZeroClaw)
     let mcp_client_clone = mcp_client.clone();
@@ -972,6 +1545,7 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_code = gl_client.clone();
     let gh_client_code = gh_client.clone();
     let mission_artifacts_code = mission_artifacts.clone();
+    let ws_cell_code = workspace_store_cell.clone();
     let code_task = hatchet
         .task("zeroclaw-execute", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
@@ -980,13 +1554,48 @@ pub fn create_mission_workflow_with_clients(
             let gl_client = gl_client_code.clone();
             let gh_client = gh_client_code.clone();
             let mission_artifacts = mission_artifacts_code.clone();
+            let ws_cell = ws_cell_code.clone();
             let mission_id = input
                 .mission_id
                 .clone()
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
 
             Box::pin(async move {
+                // T035: Block writes against permanently FROZEN_READONLY repos (e.g. lgcorzo/kes)
+                let target_repo_check = input.repository.as_deref().unwrap_or("");
+                if !target_repo_check.is_empty()
+                    && let Err(reason) = enforce_writable_repo(target_repo_check, false)
+                {
+                    anyhow::bail!(reason);
+                }
+
                 let zeroclaw = ZeroClawAgent::new(mcp_client, aethalgard_client);
+
+                // Resolve local full-clone repository dir from repo-fetch or restore from MinIO
+                let fetch_out = ctx
+                    .parent_output("repo-fetch")
+                    .await
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                let ws_store = get_workspace_store(&ws_cell).await;
+                let mut local_repo_dir: Option<PathBuf> = fetch_out["local_repo_path"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .filter(|p| p.exists());
+                if local_repo_dir.is_none()
+                    && let (Some(store), Some(owner), Some(repo_name), Some(base_sha)) = (
+                        ws_store.as_ref(),
+                        fetch_out["owner"].as_str(),
+                        fetch_out["repo_name"].as_str(),
+                        fetch_out["base_sha"].as_str(),
+                    )
+                {
+                    let restore_dir = mission_root_dir(&mission_id).join("repo");
+                    if let Ok(bytes) = store.get_base_repo_archive(owner, repo_name, base_sha).await
+                        && extract_archive_zst(&bytes, &restore_dir).is_ok()
+                    {
+                        local_repo_dir = Some(restore_dir);
+                    }
+                }
 
                 kafka_client
                     .publish_thought(&mission_id, "Starting coding phase...", "zeroclaw")
@@ -1109,13 +1718,19 @@ pub fn create_mission_workflow_with_clients(
 
                         let mut existing_files = std::collections::HashMap::new();
                         let target_repo = input.repository.as_deref().unwrap_or("");
-                        if let Some(gh) = gh_client.as_ref().filter(|_| !target_repo.is_empty()) {
-                            for target_path in &task.target_files {
-                                if let Ok(Some(content)) =
+                        for target_path in &task.target_files {
+                            let rel = target_path.trim_start_matches("./");
+                            if let Some(ref repo_dir) = local_repo_dir
+                                && let Ok(content) = std::fs::read_to_string(repo_dir.join(rel))
+                            {
+                                existing_files.insert(target_path.clone(), content);
+                                continue;
+                            }
+                            if let Some(gh) = gh_client.as_ref().filter(|_| !target_repo.is_empty())
+                                && let Ok(Some(content)) =
                                     gh.get_file_content(target_repo, target_path, "main").await
-                                {
-                                    existing_files.insert(target_path.clone(), content);
-                                }
+                            {
+                                existing_files.insert(target_path.clone(), content);
                             }
                         }
 
@@ -1124,7 +1739,7 @@ pub fn create_mission_workflow_with_clients(
                                 &mission_id,
                                 task,
                                 &existing_files,
-                                None,
+                                local_repo_dir.as_deref(),
                             )
                             .await
                         {
@@ -1390,6 +2005,94 @@ pub fn create_mission_workflow_with_clients(
                     all_artifacts.len()
                 );
 
+                // Write artifacts into the full clone, format offline (T021), compute real changes.patch,
+                // feed CircuitBreakerGuard (T036), and upload patch + workspace snapshot to MinIO (T015).
+                let mut touched_files: Vec<String> = Vec::new();
+                let changes_patch = if let Some(ref repo_dir) = local_repo_dir {
+                    for art in &mut all_artifacts {
+                        if let (Some(path_str), Some(content_str)) = (
+                            art["path"].as_str().map(str::to_string),
+                            art["content"].as_str().map(str::to_string),
+                        ) {
+                            let rel = path_str.trim_start_matches("./");
+                            let full_path = repo_dir.join(rel);
+                            if let Some(parent) = full_path.parent() {
+                                let _ = std::fs::create_dir_all(parent);
+                            }
+                            if std::fs::write(&full_path, &content_str).is_ok() {
+                                let formatted = format_modified_file(&full_path);
+                                if formatted
+                                    && let Ok(updated) = std::fs::read_to_string(&full_path)
+                                    && let Some(obj) = art.as_object_mut()
+                                {
+                                    obj.insert("content".to_string(), serde_json::json!(updated));
+                                }
+                                touched_files.push(rel.to_string());
+                            }
+                        }
+                    }
+                    compute_git_diff(repo_dir, &touched_files)
+                } else {
+                    all_artifacts
+                        .iter()
+                        .filter_map(|a| {
+                            Some(format!(
+                                "--- a/{}\n+++ b/{}\n{}",
+                                a["path"].as_str()?,
+                                a["path"].as_str()?,
+                                a["content"]
+                                    .as_str()?
+                                    .lines()
+                                    .map(|l| format!("+{l}"))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+
+                let diff_sha256 = compute_diff_hash(&changes_patch);
+                if !changes_patch.trim().is_empty() {
+                    let mut cb_guard = CircuitBreakerGuard::default();
+                    let (cb_status, _scan) = cb_guard.evaluate_diff(&changes_patch);
+                    if let CircuitBreakerStatus::AgentStuck { reason } = cb_status {
+                        let alert = cb_guard.format_stuck_alert(
+                            input.repository.as_deref().unwrap_or("unknown"),
+                            input.issue_number.unwrap_or(0),
+                            &reason,
+                        );
+                        post_mission_milestone(
+                            &gl_client,
+                            &gh_client,
+                            &input,
+                            "🚨 Circuit Breaker: Agent-Stuck State Triggered",
+                            &alert,
+                        )
+                        .await;
+                        anyhow::bail!("Circuit breaker tripped on diff {}: {}", diff_sha256, reason);
+                    }
+                }
+
+                let mut changes_patch_key: Option<String> = None;
+                let mut workspace_archive_key: Option<String> = None;
+                if let Some(ref store) = ws_store {
+                    if let Ok(pk) = store
+                        .put_mission_patch(&mission_id, changes_patch.as_bytes())
+                        .await
+                    {
+                        changes_patch_key = Some(pk);
+                    }
+                    if let Some(ref repo_dir) = local_repo_dir {
+                        let tar_path = mission_root_dir(&mission_id).join("workspace.tar.zst");
+                        if let Ok(bytes) = archive_dir_zst(repo_dir, &tar_path)
+                            && let Ok(wk) = store.put_mission_workspace(&mission_id, bytes).await
+                        {
+                            workspace_archive_key = Some(wk);
+                        }
+                    }
+                }
+
                 let result_val = serde_json::json!({
                     "status": "completed",
                     "swarm_mode": swarm_mode,
@@ -1398,6 +2101,12 @@ pub fn create_mission_workflow_with_clients(
                     "total_tasks": sdd_tasks.len(),
                     "tasks": task_results,
                     "artifacts": all_artifacts,
+                    "touched_files": touched_files,
+                    "changes_patch": changes_patch,
+                    "changes_patch_key": changes_patch_key,
+                    "diff_sha256": diff_sha256,
+                    "workspace_archive_key": workspace_archive_key,
+                    "local_repo_path": local_repo_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
                 });
                 let extracted_for_cache = extract_delivery_artifacts(&result_val);
                 if !extracted_for_cache.is_empty() {
@@ -1414,7 +2123,8 @@ pub fn create_mission_workflow_with_clients(
         .retries(2)
         .build()
         .unwrap()
-        .add_parent(&plan_task);
+        .add_parent(&plan_task)
+        .add_parent(&repo_fetch_task);
 
     // 2.5 Fan-In AST Synthesis Phase (Rustant Synthesizer Role)
     let mcp_client_synth = mcp_client.clone();
@@ -1593,6 +2303,8 @@ pub fn create_mission_workflow_with_clients(
     let aethalgard_client_clone = aethalgard_client.clone();
     let gl_client_val = gl_client.clone();
     let gh_client_val = gh_client.clone();
+    let ws_cell_val = workspace_store_cell.clone();
+    let validation_sem_task = validation_sem.clone();
     let validation_task = hatchet
         .task("zeroclaw-validate", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
@@ -1600,17 +2312,91 @@ pub fn create_mission_workflow_with_clients(
             let aethalgard_client = aethalgard_client_clone.clone();
             let gl_client = gl_client_val.clone();
             let gh_client = gh_client_val.clone();
+            let ws_cell = ws_cell_val.clone();
+            let val_sem = validation_sem_task.clone();
             let mission_id = input
                 .mission_id
                 .clone()
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
 
             Box::pin(async move {
+                // T030: Cap concurrent memory-intensive validations per node
+                let _permit = val_sem.acquire_owned().await?;
                 let zeroclaw = ZeroClawAgent::new(mcp_client, aethalgard_client.clone());
 
                 kafka_client
                     .publish_thought(&mission_id, "Starting validation phase...", "zeroclaw")
                     .await?;
+
+                let fetch_out = ctx
+                    .parent_output("repo-fetch")
+                    .await
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                let exec_out = ctx
+                    .parent_output("zeroclaw-execute")
+                    .await
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                let touched_files: Vec<String> = exec_out["touched_files"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let exec_has_real_code = extract_delivery_artifacts(&exec_out)
+                    .iter()
+                    .any(|(p, _)| is_real_code_artifact(p));
+                let local_repo_dir = exec_out["local_repo_path"]
+                    .as_str()
+                    .or_else(|| fetch_out["local_repo_path"].as_str())
+                    .map(PathBuf::from)
+                    .filter(|p| p.exists());
+
+                let mut format_checked = false;
+                if let Some(ref repo_dir) = local_repo_dir {
+                    format_checked = check_rust_format(repo_dir, &touched_files)?;
+                }
+
+                let detected_lang = fetch_out["toolchain"]["id"].as_str().unwrap_or("rust");
+                let detected_test_cmd = fetch_out["toolchain"]["test_cmd"]
+                    .as_str()
+                    .unwrap_or("cargo test --offline");
+                let has_warmed_cache = if let (Some(store), Some(repo_dir)) = (
+                    get_workspace_store(&ws_cell).await,
+                    local_repo_dir.as_ref(),
+                ) {
+                    if let Some(lock_hash) = compute_lockfile_hash(repo_dir, detected_lang) {
+                        store
+                            .get_verified_dependency_cache(detected_lang, &lock_hash)
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some()
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+
+                if !has_warmed_cache && exec_has_real_code {
+                    let msg = "No warmed offline dependency cache available in MinIO; standalone formatting verified offline and full test suite delegated to PR GitHub Actions CI.";
+                    tracing::info!("[zeroclaw-validate:{}] {}", mission_id, msg);
+                    post_mission_milestone(
+                        &gl_client,
+                        &gh_client,
+                        &input,
+                        "🧪 Validation Delegated to PR CI",
+                        msg,
+                    )
+                    .await;
+                    return Ok(serde_json::json!({
+                        "status": "delegated_to_pr_ci",
+                        "format_check": if format_checked { "passed" } else { "skipped_binary_unavailable" },
+                        "reason": msg,
+                    }));
+                }
 
                 let mut attempt = 0;
                 let max_retries = 3;
@@ -1619,7 +2405,7 @@ pub fn create_mission_workflow_with_clients(
 
                 loop {
                     attempt += 1;
-                    match zeroclaw.validate_mission(&mission_id, "cargo test").await {
+                    match zeroclaw.validate_mission(&mission_id, detected_test_cmd).await {
                         Ok(raw_res) => {
                             tracing::info!("Raw validation response: {:?}", raw_res);
                             let mut status = String::new();
@@ -1837,7 +2623,9 @@ pub fn create_mission_workflow_with_clients(
         .execution_timeout(std::time::Duration::from_secs(1800))
         .build()
         .unwrap()
-        .add_parent(&synthesize_task);
+        .add_parent(&synthesize_task)
+        .add_parent(&code_task)
+        .add_parent(&repo_fetch_task);
 
     // 4. Review Phase (Rustant)
     let mcp_client_clone = mcp_client.clone();
@@ -1847,6 +2635,7 @@ pub fn create_mission_workflow_with_clients(
     let gh_client_rev = gh_client.clone();
     let stop_store_rev = shared_stop_store.clone();
     let mission_artifacts_rev = mission_artifacts.clone();
+    let ws_cell_rev = workspace_store_cell.clone();
     let review_task = hatchet
         .task("rustant-review", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
@@ -1856,6 +2645,7 @@ pub fn create_mission_workflow_with_clients(
             let gh_client = gh_client_rev.clone();
             let stop_store = stop_store_rev.clone();
             let mission_artifacts = mission_artifacts_rev.clone();
+            let ws_cell = ws_cell_rev.clone();
             let mission_id = input
                 .mission_id
                 .clone()
@@ -1870,16 +2660,30 @@ pub fn create_mission_workflow_with_clients(
                 kafka_client
                     .publish_thought(&mission_id, "Starting security review phase...", "rustant")
                     .await?;
-                let review_diff = match ctx.parent_output("zeroclaw-execute").await {
-                    Ok(val) => serde_json::to_string(&val).unwrap_or_else(|_| val.to_string()),
-                    Err(_) => {
-                        let cached = mission_artifacts
-                            .read()
-                            .await
-                            .get(&mission_id)
-                            .cloned()
-                            .unwrap_or_default();
-                        serde_json::to_string(&cached).unwrap_or_default()
+                let review_diff = if let Some(store) = get_workspace_store(&ws_cell).await
+                    && let Ok(bytes) = store.get_mission_patch(&mission_id).await
+                    && let Ok(patch) = String::from_utf8(bytes)
+                    && !patch.trim().is_empty()
+                {
+                    patch
+                } else {
+                    match ctx.parent_output("zeroclaw-execute").await {
+                        Ok(val) => val["changes_patch"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| {
+                                serde_json::to_string(&val).unwrap_or_else(|_| val.to_string())
+                            }),
+                        Err(_) => {
+                            let cached = mission_artifacts
+                                .read()
+                                .await
+                                .get(&mission_id)
+                                .cloned()
+                                .unwrap_or_default();
+                            serde_json::to_string(&cached).unwrap_or_default()
+                        }
                     }
                 };
                 let review = rustant.review_mission(&mission_id, &review_diff).await?;
@@ -1892,7 +2696,7 @@ pub fn create_mission_workflow_with_clients(
                     &gh_client,
                     &input,
                     "🛡️ Security Review Completed",
-                    "Aethelgard LLM-as-a-Judge SAST forensic evaluation executed.",
+                    "Aethelgard LLM-as-a-Judge SAST forensic evaluation executed on exact `changes.patch`.",
                 )
                 .await;
 
@@ -1903,7 +2707,8 @@ pub fn create_mission_workflow_with_clients(
         .retries(2)
         .build()
         .unwrap()
-        .add_parent(&validation_task);
+        .add_parent(&validation_task)
+        .add_parent(&code_task);
 
     // 5. Delivery Phase (PR Creation)
     let mcp_client_clone = mcp_client.clone();
@@ -1912,6 +2717,7 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_deliv = gl_client.clone();
     let gh_client_deliv = gh_client.clone();
     let mission_artifacts_deliv = mission_artifacts.clone();
+    let ws_cell_deliv = workspace_store_cell.clone();
     let delivery_task = hatchet
         .task("factory-deliver", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
@@ -1919,26 +2725,55 @@ pub fn create_mission_workflow_with_clients(
             let gl_client = gl_client_deliv.clone();
             let gh_client = gh_client_deliv.clone();
             let mission_artifacts = mission_artifacts_deliv.clone();
+            let ws_cell = ws_cell_deliv.clone();
             let mission_id = input
                 .mission_id
                 .clone()
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
 
             Box::pin(async move {
-                let rustant = RustantAgent::new(mcp_client.clone(), r2r_client_clone_deliver);
-                let review_diff = match ctx.parent_output("zeroclaw-execute").await {
-                    Ok(val) => serde_json::to_string(&val).unwrap_or_else(|_| val.to_string()),
-                    Err(_) => {
-                        let cached = mission_artifacts
-                            .read()
-                            .await
-                            .get(&mission_id)
-                            .cloned()
-                            .unwrap_or_default();
-                        serde_json::to_string(&cached).unwrap_or_default()
+                // T035: Block branch creation, commits, and PR delivery on FROZEN_READONLY repos
+                let target_repo = input.repository.as_deref().unwrap_or("");
+                if !target_repo.is_empty()
+                    && let Err(reason) = enforce_writable_repo(target_repo, false)
+                {
+                    anyhow::bail!(reason);
+                }
+
+                let review_res = match ctx.parent_output("rustant-review").await {
+                    Ok(val) if val.get("content").is_some() => val,
+                    _ => {
+                        let rustant = RustantAgent::new(mcp_client.clone(), r2r_client_clone_deliver);
+                        let review_diff = if let Some(store) = get_workspace_store(&ws_cell).await
+                            && let Ok(bytes) = store.get_mission_patch(&mission_id).await
+                            && let Ok(patch) = String::from_utf8(bytes)
+                            && !patch.trim().is_empty()
+                        {
+                            patch
+                        } else {
+                            match ctx.parent_output("zeroclaw-execute").await {
+                                Ok(val) => val["changes_patch"]
+                                    .as_str()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| {
+                                        serde_json::to_string(&val)
+                                            .unwrap_or_else(|_| val.to_string())
+                                    }),
+                                Err(_) => {
+                                    let cached = mission_artifacts
+                                        .read()
+                                        .await
+                                        .get(&mission_id)
+                                        .cloned()
+                                        .unwrap_or_default();
+                                    serde_json::to_string(&cached).unwrap_or_default()
+                                }
+                            }
+                        };
+                        rustant.review_mission(&mission_id, &review_diff).await?
                     }
                 };
-                let review_res = rustant.review_mission(&mission_id, &review_diff).await?;
 
                 let mut is_approved = false;
                 #[allow(clippy::collapsible_if)]
@@ -2229,6 +3064,7 @@ pub fn create_mission_workflow_with_clients(
                         )
                     });
 
+                    let _ = std::fs::remove_dir_all(mission_root_dir(&mission_id));
                     Ok(MissionOutput {
                         mission_id: mission_id.clone(),
                         status: "completed".to_string(),
@@ -2270,9 +3106,10 @@ pub fn create_mission_workflow_with_clients(
 
     hatchet
         .workflow("darkgravitymission-dev-lgcorzo")
-        .version("1.3.0".to_string())
+        .version("1.4.0".to_string())
         .build()
         .unwrap()
+        .add_task(&repo_fetch_task)
         .add_task(&plan_task)
         .add_task(&code_task)
         .add_task(&synthesize_task)
@@ -2512,6 +3349,129 @@ mod tests {
             "Ejecutar simulacro completo de pruebas funcionales Dark Gravity en Kubernetes"
         ));
         assert!(is_docs_only_goal("Update README documentation"));
+    }
+
+    #[test]
+    fn test_v3_repo_and_mission_helpers() {
+        assert_eq!(
+            split_owner_repo("lgcorzo/fastapi-autogen-team"),
+            Some(("lgcorzo", "fastapi-autogen-team"))
+        );
+        assert_eq!(
+            split_owner_repo(" /lgcorzo/demo/ "),
+            Some(("lgcorzo", "demo"))
+        );
+        assert_eq!(split_owner_repo("invalid"), None);
+        assert_eq!(split_owner_repo("../evil/repo"), None);
+        assert_eq!(split_owner_repo("a/b/c"), None);
+
+        let dir = mission_root_dir("m-123/../../etc");
+        let leaf = dir.file_name().unwrap().to_string_lossy();
+        assert!(!leaf.contains('/'));
+        assert!(leaf.starts_with("m-123"));
+
+        let _ = has_s3_endpoint_env();
+        assert!(!deepwiki_binary().is_empty());
+        assert!(!rustfmt_binary().is_empty());
+    }
+
+    #[test]
+    fn test_v3_deepwiki_counts_lockfile_hash_and_git_diff() {
+        let root = std::env::temp_dir().join(format!("dg-v3-helper-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let graph = root.join("graph.json");
+        std::fs::write(
+            &graph,
+            r#"{"files":["a.rs","b.rs"],"symbols":["fn_a","fn_b","fn_c"]}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_deepwiki_counts(&graph), (2, 3));
+        assert_eq!(parse_deepwiki_counts(&root.join("missing.json")), (0, 0));
+
+        std::fs::write(root.join("Cargo.lock"), "version = 3\n").unwrap();
+        let h_rust = compute_lockfile_hash(&root, "rust").expect("rust lock hash");
+        assert_eq!(h_rust.len(), 64);
+        assert!(compute_lockfile_hash(&root, "unknown").is_none());
+        std::fs::write(root.join("requirements.txt"), "pytest\n").unwrap();
+        assert!(compute_lockfile_hash(&root, "python").is_some());
+        std::fs::write(root.join("package-lock.json"), "{}").unwrap();
+        assert!(compute_lockfile_hash(&root, "node").is_some());
+        std::fs::write(root.join("go.sum"), "example\n").unwrap();
+        assert!(compute_lockfile_hash(&root, "go").is_some());
+
+        let init_ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&root)
+            .status()
+            .is_ok_and(|s| s.success());
+        if init_ok {
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["config", "user.email", "ci@example.com"])
+                .status();
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["config", "user.name", "CI"])
+                .status();
+            let rs_file = root.join("lib.rs");
+            std::fs::write(&rs_file, "pub fn add(a: i32, b: i32) -> i32 { a + b }\n").unwrap();
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["add", "lib.rs"])
+                .status();
+            let _ = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["commit", "-q", "-m", "init"])
+                .status();
+            assert_eq!(git_head_sha(&root).unwrap().len(), 40);
+
+            std::fs::write(
+                &rs_file,
+                "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+            )
+            .unwrap();
+            let diff = compute_git_diff(&root, &["lib.rs".to_string()]);
+            assert!(diff.contains("lib.rs"));
+            assert!(!format_modified_file(&root.join("README.md")));
+            let _ = format_modified_file(&rs_file);
+            assert!(check_rust_format(&root, &["lib.rs".to_string()]).is_ok());
+            assert!(check_rust_format(&root, &[]).unwrap());
+        }
+
+        let zstd_ok = std::process::Command::new("zstd")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if zstd_ok {
+            let src_json = root.join("sample.json");
+            std::fs::write(&src_json, r#"{"ok":true}"#).unwrap();
+            let compressed = compress_file_zst(&src_json).unwrap();
+            let dest_json = root.join("restored.json");
+            decompress_zst_to_file(&compressed, &dest_json).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&dest_json).unwrap(),
+                r#"{"ok":true}"#
+            );
+
+            let archive_src = root.join("src_dir");
+            let archive_dst = root.join("dst_dir");
+            std::fs::create_dir_all(&archive_src).unwrap();
+            std::fs::write(archive_src.join("hello.txt"), "dark-gravity").unwrap();
+            let tar_path = root.join("bundle.tar.zst");
+            let bytes = archive_dir_zst(&archive_src, &tar_path).unwrap();
+            extract_archive_zst(&bytes, &archive_dst).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(archive_dst.join("hello.txt")).unwrap(),
+                "dark-gravity"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

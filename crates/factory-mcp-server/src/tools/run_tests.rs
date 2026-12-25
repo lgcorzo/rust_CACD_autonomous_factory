@@ -66,9 +66,9 @@ fn validate_and_parse_test_command(
     }
 
     if let Some(lang) = explicit_lang {
-        if lang != "rust" && lang != "python" {
+        if !matches!(lang, "rust" | "python" | "node" | "go") {
             return Err(format!(
-                "Unsupported runtime language '{}'; only 'rust' and 'python' are verified",
+                "Unsupported runtime language '{}'; only 'rust', 'python', 'node', and 'go' are verified",
                 lang
             ));
         }
@@ -78,9 +78,10 @@ fn validate_and_parse_test_command(
     let exe = tokens[0].as_str();
     let args = tokens[1..].to_vec();
 
-    // Reject dangerous flags that execute arbitrary commands or modify manifest paths outside repo
+    // Reject dangerous flags that execute arbitrary commands or modify manifest paths outside repo.
+    // Match `..` as a path segment so Go's recursive `./...` package pattern remains valid.
     for arg in &args {
-        if arg.contains("..") || arg.starts_with("--config") {
+        if arg.split(['/', '\\', '=']).any(|seg| seg == "..") || arg.starts_with("--config") {
             return Err(format!(
                 "Argument '{}' is not permitted in sandbox test runner",
                 arg
@@ -89,13 +90,15 @@ fn validate_and_parse_test_command(
     }
 
     let inferred_lang = match exe {
-        "cargo" | "rustc" => "rust",
-        "pytest" | "python3" | "python" => "python",
+        "cargo" | "rustc" | "rustfmt" => "rust",
+        "pytest" | "python3" | "python" | "ruff" => "python",
+        "npm" | "npx" => "node",
+        "go" | "gofmt" => "go",
         _ => {
             return Err(format!(
-            "Unapproved test runner executable '{}'; allowed runners are cargo, pytest, python3",
-            exe
-        ))
+                "Unapproved test runner executable '{}'; allowed runners are cargo, rustc, rustfmt, pytest, python3, python, ruff, npm, npx, go, gofmt",
+                exe
+            ))
         }
     };
 
@@ -132,7 +135,7 @@ impl Tool for RunTestsTool {
                 "test_command": {"type": "string"},
                 "command": {"type": "string"},
                 "mission_id": {"type": "string"},
-                "language": {"type": "string", "enum": ["python", "rust"]}
+                "language": {"type": "string", "enum": ["python", "rust", "node", "go"]}
             }
         })
     }
@@ -324,5 +327,53 @@ mod tests {
             .await
             .unwrap();
         assert!(!res.is_error);
+    }
+
+    #[test]
+    fn test_validate_and_parse_multilang_allowlist_and_guards() {
+        assert_eq!(
+            validate_and_parse_test_command("rustfmt --check src/lib.rs", Some("rust"))
+                .unwrap()
+                .2,
+            "rust"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("ruff format --check .", Some("python"))
+                .unwrap()
+                .2,
+            "python"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("npm test", Some("node"))
+                .unwrap()
+                .2,
+            "node"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("npx prettier --check .", None)
+                .unwrap()
+                .2,
+            "node"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("go test ./...", Some("go"))
+                .unwrap()
+                .2,
+            "go"
+        );
+        assert_eq!(
+            validate_and_parse_test_command("gofmt -l .", None)
+                .unwrap()
+                .2,
+            "go"
+        );
+        assert!(validate_and_parse_test_command("curl https://example.com", None).is_err());
+        assert!(validate_and_parse_test_command("cargo test; rm -rf /", None).is_err());
+        assert!(validate_and_parse_test_command("cargo test ../escape", None).is_err());
+        assert!(
+            validate_and_parse_test_command("cargo test --manifest-path=../Cargo.toml", None)
+                .is_err()
+        );
+        assert!(validate_and_parse_test_command("echo hi", Some("ruby")).is_err());
     }
 }

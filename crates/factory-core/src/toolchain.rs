@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Compute resource tier for isolated sandbox execution.
@@ -8,6 +9,21 @@ pub enum ResourceTier {
     Small,
     Medium,
     Large,
+}
+
+#[derive(Debug, Deserialize)]
+struct ToolchainsConfigFile {
+    #[serde(default)]
+    toolchains: HashMap<String, ToolchainOverride>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ToolchainOverride {
+    default_tier: Option<ResourceTier>,
+    format_cmd: Option<String>,
+    format_check_cmd: Option<String>,
+    lint_cmd: Option<String>,
+    test_cmd: Option<String>,
 }
 
 /// Language toolchain profile detected from repository root manifests.
@@ -65,6 +81,48 @@ impl ToolchainProfile {
             resource_tier: ResourceTier::Small,
         }
     }
+
+    /// Loads toolchain command/tier overrides from a YAML config (e.g. `/etc/factory/toolchains.yaml`).
+    /// Returns an empty map gracefully when the file is missing or unparseable.
+    pub fn load_overrides(path: &Path) -> HashMap<String, ToolchainProfile> {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return HashMap::new();
+        };
+        let Ok(parsed) = serde_yaml::from_str::<ToolchainsConfigFile>(&raw) else {
+            tracing::warn!(
+                path = %path.display(),
+                "Failed to parse toolchains config YAML; using built-in defaults"
+            );
+            return HashMap::new();
+        };
+        let mut out = HashMap::new();
+        for (id, ov) in parsed.toolchains {
+            let mut base = match id.as_str() {
+                "rust" => Self::rust(),
+                "python" => Self::python(),
+                "node" => Self::node(),
+                "go" => Self::go(),
+                _ => continue,
+            };
+            if let Some(t) = ov.default_tier {
+                base.resource_tier = t;
+            }
+            if let Some(v) = ov.format_cmd {
+                base.format_cmd = v;
+            }
+            if let Some(v) = ov.format_check_cmd {
+                base.format_check_cmd = v;
+            }
+            if let Some(v) = ov.lint_cmd {
+                base.lint_cmd = v;
+            }
+            if let Some(v) = ov.test_cmd {
+                base.test_cmd = v;
+            }
+            out.insert(id, base);
+        }
+        out
+    }
 }
 
 /// Detects the repository toolchain profile by inspecting root manifest filenames.
@@ -86,6 +144,15 @@ pub fn detect_toolchain_from_files(root_files: &[&str]) -> Option<ToolchainProfi
 
 /// Detects the repository toolchain profile by checking manifest files in `repo_dir`.
 pub fn detect_toolchain(repo_dir: &Path) -> Option<ToolchainProfile> {
+    detect_toolchain_with_config(repo_dir, None)
+}
+
+/// Detects the repository toolchain profile and merges overrides from `config_path` (if provided
+/// and readable), falling back gracefully to built-in defaults.
+pub fn detect_toolchain_with_config(
+    repo_dir: &Path,
+    config_path: Option<&Path>,
+) -> Option<ToolchainProfile> {
     let candidates = [
         "Cargo.toml",
         "pyproject.toml",
@@ -98,7 +165,14 @@ pub fn detect_toolchain(repo_dir: &Path) -> Option<ToolchainProfile> {
         .copied()
         .filter(|name| repo_dir.join(name).exists())
         .collect();
-    detect_toolchain_from_files(&present)
+    let base = detect_toolchain_from_files(&present)?;
+    if let Some(cfg_path) = config_path {
+        let overrides = ToolchainProfile::load_overrides(cfg_path);
+        if let Some(custom) = overrides.get(&base.id) {
+            return Some(custom.clone());
+        }
+    }
+    Some(base)
 }
 
 #[cfg(test)]

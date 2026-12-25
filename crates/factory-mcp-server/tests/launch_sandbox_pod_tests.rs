@@ -256,4 +256,45 @@ fn test_dual_sandbox_profiles_micro_and_compilation() {
         comp["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"],
         "500m"
     );
+    assert_eq!(
+        comp["spec"]["template"]["metadata"]["labels"]["darkgravity.io/network-mode"],
+        "offline"
+    );
+    assert_eq!(
+        micro["spec"]["template"]["metadata"]["labels"]["darkgravity.io/network-mode"],
+        "offline"
+    );
+
+    let large = build_sandbox_job_spec_with_profile(
+        "large-job",
+        "cargo test --offline",
+        true,
+        "factory-sandboxes",
+        "rust",
+        SandboxProfile::LargeBuildSandbox,
+    )
+    .expect("large-build-sandbox spec should build");
+
+    assert_eq!(
+        large["metadata"]["labels"]["darkgravity.io/sandbox-profile"],
+        "large-build-sandbox"
+    );
+    assert_eq!(
+        large["spec"]["template"]["metadata"]["labels"]["darkgravity.io/network-mode"],
+        "offline"
+    );
+    assert_eq!(large["spec"]["activeDeadlineSeconds"], 900);
+    assert_eq!(
+        large["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["memory"],
+        "8Gi"
+    );
+    assert_eq!(
+        large["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["cpu"],
+        "4000m"
+    );
+    assert_eq!(
+        large["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]
+            ["ephemeral-storage"],
+        "20Gi"
+    );
 }

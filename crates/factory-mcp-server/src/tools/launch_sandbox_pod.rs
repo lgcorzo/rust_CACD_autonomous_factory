@@ -16,6 +16,7 @@ use tokio::time::{sleep, Duration};
 pub enum SandboxProfile {
     MicroSandbox,
     CompilationSandbox,
+    LargeBuildSandbox,
 }
 
 impl SandboxProfile {
@@ -23,6 +24,7 @@ impl SandboxProfile {
         match self {
             Self::MicroSandbox => "micro-sandbox",
             Self::CompilationSandbox => "compilation-sandbox",
+            Self::LargeBuildSandbox => "large-build-sandbox",
         }
     }
 }
@@ -48,7 +50,13 @@ pub fn build_sandbox_job_spec(
         language,
         SandboxProfile::CompilationSandbox,
     )?;
-    spec["spec"]["activeDeadlineSeconds"] = serde_json::json!(60);
+    if std::env::var("SANDBOX_ACTIVE_DEADLINE_SECS")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .is_none()
+    {
+        spec["spec"]["activeDeadlineSeconds"] = serde_json::json!(60);
+    }
     Ok(spec)
 }
 
@@ -92,16 +100,70 @@ pub fn build_sandbox_job_spec_with_profile(
             .unwrap_or_else(|_| "docker.io/library/python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b".to_string())
     };
 
-    let (default_mem_limit, default_mem_request, cpu_limit, ttl_secs, active_deadline_secs) =
-        match profile {
-            SandboxProfile::MicroSandbox => ("30Mi", "16Mi", "250m", 60, 60),
-            SandboxProfile::CompilationSandbox => ("512Mi", "64Mi", "500m", 300, 300),
+    let (
+        default_mem_limit,
+        default_mem_request,
+        default_cpu_limit,
+        default_ephemeral_limit,
+        default_tmp_limit,
+        ttl_secs,
+        default_active_deadline_secs,
+    ) = match profile {
+        SandboxProfile::MicroSandbox => ("30Mi", "16Mi", "250m", "200Mi", "128Mi", 60, 60),
+        SandboxProfile::CompilationSandbox => ("512Mi", "64Mi", "500m", "200Mi", "128Mi", 300, 300),
+        SandboxProfile::LargeBuildSandbox => ("8Gi", "4Gi", "4000m", "20Gi", "10Gi", 300, 900),
+    };
+
+    let (memory_limit, memory_request, cpu_limit, ephemeral_limit, tmp_limit, active_deadline_secs) =
+        if profile == SandboxProfile::MicroSandbox {
+            // Never let env vars override strict micro-sandbox VAP ceilings (30Mi/250m/60s).
+            (
+                default_mem_limit.to_string(),
+                default_mem_request.to_string(),
+                default_cpu_limit.to_string(),
+                default_ephemeral_limit.to_string(),
+                default_tmp_limit.to_string(),
+                default_active_deadline_secs,
+            )
+        } else {
+            let mem_lim = std::env::var("SANDBOX_MEMORY_LIMIT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| default_mem_limit.to_string());
+            let mem_req = std::env::var("SANDBOX_MEMORY_REQUEST")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| default_mem_request.to_string());
+            let cpu_lim = std::env::var("SANDBOX_CPU_LIMIT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| default_cpu_limit.to_string());
+            let eph_lim = std::env::var("SANDBOX_EPHEMERAL_STORAGE_LIMIT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| default_ephemeral_limit.to_string());
+            let tmp_lim = std::env::var("SANDBOX_TMP_SIZE_LIMIT")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| default_tmp_limit.to_string());
+            let deadline = std::env::var("SANDBOX_ACTIVE_DEADLINE_SECS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(default_active_deadline_secs);
+            (mem_lim, mem_req, cpu_lim, eph_lim, tmp_lim, deadline)
         };
 
-    let memory_limit =
-        std::env::var("SANDBOX_MEMORY_LIMIT").unwrap_or_else(|_| default_mem_limit.to_string());
-    let memory_request =
-        std::env::var("SANDBOX_MEMORY_REQUEST").unwrap_or_else(|_| default_mem_request.to_string());
+    let network_mode = std::env::var("SANDBOX_NETWORK_MODE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "offline".to_string());
+    if network_mode != "offline" && network_mode != "cache-warmup" {
+        anyhow::bail!(
+            "Invalid SANDBOX_NETWORK_MODE '{}'; allowed values are 'offline' or 'cache-warmup'",
+            network_mode
+        );
+    }
 
     let mut template_spec = serde_json::json!({
         "restartPolicy": "Never",
@@ -117,7 +179,7 @@ pub fn build_sandbox_job_spec_with_profile(
         "volumes": [{
             "name": "sandbox-tmp",
             "emptyDir": {
-                "sizeLimit": "128Mi"
+                "sizeLimit": tmp_limit
             }
         }],
         "containers": [{
@@ -145,7 +207,7 @@ pub fn build_sandbox_job_spec_with_profile(
                 "limits": {
                     "memory": memory_limit,
                     "cpu": cpu_limit,
-                    "ephemeral-storage": "200Mi"
+                    "ephemeral-storage": ephemeral_limit
                 }
             }
         }]
@@ -177,7 +239,8 @@ pub fn build_sandbox_job_spec_with_profile(
                         "job-name": job_name,
                         "app.kubernetes.io/component": "sandbox-workload",
                         "app.kubernetes.io/part-of": "dark-gravity",
-                        "darkgravity.io/sandbox-profile": profile_label
+                        "darkgravity.io/sandbox-profile": profile_label,
+                        "darkgravity.io/network-mode": network_mode
                     }
                 },
                 "spec": template_spec
@@ -423,7 +486,9 @@ impl Tool for LaunchSandboxPodTool {
             memory_limit: std::env::var("SANDBOX_MEMORY_LIMIT")
                 .ok()
                 .or_else(|| Some("512Mi".to_string())),
-            cpu_limit: Some("500m".to_string()),
+            cpu_limit: std::env::var("SANDBOX_CPU_LIMIT")
+                .ok()
+                .or_else(|| Some("500m".to_string())),
         };
         let mut observed_runtime = crate::sandbox::ObservedRuntimeFacts {
             job_name: Some(job_name.clone()),

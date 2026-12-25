@@ -1,4 +1,4 @@
-use factory_core::toolchain::{detect_toolchain, ResourceTier};
+use factory_core::toolchain::{detect_toolchain, detect_toolchain_with_config, ResourceTier};
 use std::fs;
 use std::path::PathBuf;
 
@@ -41,4 +41,27 @@ fn detects_rust_python_node_go_and_unknown_from_disk() {
     fs::write(empty_dir.join("README.md"), "# docs\n").unwrap();
     assert!(detect_toolchain(&empty_dir).is_none());
     let _ = fs::remove_dir_all(&empty_dir);
+}
+
+#[test]
+fn applies_yaml_overrides_and_falls_back_gracefully() {
+    let dir = temp_repo_dir("override");
+    fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    let cfg = dir.join("toolchains.yaml");
+    fs::write(
+        &cfg,
+        "toolchains:\n  rust:\n    default_tier: large\n    test_cmd: \"cargo nextest run --offline\"\n",
+    )
+    .unwrap();
+
+    let profile = detect_toolchain_with_config(&dir, Some(&cfg)).expect("rust detected");
+    assert_eq!(profile.resource_tier, ResourceTier::Large);
+    assert_eq!(profile.test_cmd, "cargo nextest run --offline");
+    assert_eq!(profile.format_cmd, "rustfmt --edition 2021");
+
+    // Missing or invalid config falls back cleanly to built-in defaults
+    let fallback = detect_toolchain_with_config(&dir, Some(&dir.join("missing.yaml"))).unwrap();
+    assert_eq!(fallback.resource_tier, ResourceTier::Medium);
+
+    let _ = fs::remove_dir_all(&dir);
 }
