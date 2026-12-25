@@ -45,6 +45,10 @@ impl WorkspaceKeyLayout {
     pub fn dependency_cache(lang: &str, repo_hash: &str) -> String {
         format!("caches/{lang}/{repo_hash}.tar.zst")
     }
+
+    pub fn dependency_cache_sha(lang: &str, repo_hash: &str) -> String {
+        format!("caches/{lang}/{repo_hash}.sha256")
+    }
 }
 
 /// Computes lowercase hex SHA-256 digest of `bytes`.
@@ -52,7 +56,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let digest = hasher.finalize();
-    format!("{digest:x}")
+    hex::encode(digest)
 }
 
 /// Verifies that `bytes` match `expected_sha256` (case-insensitive).
@@ -60,7 +64,7 @@ pub fn verify_sha256(bytes: &[u8], expected_sha256: &str) -> bool {
     sha256_hex(bytes).eq_ignore_ascii_case(expected_sha256.trim())
 }
 
-/// Backend-agnostic workspace, patch, and incremental AST cache store backed by `S3Storage`.
+/// Backend-agnostic workspace, patch, dependency cache, and incremental AST cache store backed by `S3Storage`.
 pub struct WorkspaceStore {
     storage: Arc<dyn S3Storage>,
     bucket: String,
@@ -76,6 +80,14 @@ impl WorkspaceStore {
 
     pub fn bucket(&self) -> &str {
         &self.bucket
+    }
+
+    pub async fn has_object(&self, key: &str) -> anyhow::Result<bool> {
+        let keys = self
+            .storage
+            .list_objects(&self.bucket, Some(key.to_string()))
+            .await?;
+        Ok(keys.iter().any(|k| k == key))
     }
 
     pub async fn put_mission_patch(
@@ -95,6 +107,21 @@ impl WorkspaceStore {
         self.storage.get_object(&self.bucket, &key).await
     }
 
+    pub async fn put_mission_workspace(
+        &self,
+        mission_id: &str,
+        archive: Vec<u8>,
+    ) -> anyhow::Result<String> {
+        let key = WorkspaceKeyLayout::mission_workspace(mission_id);
+        self.storage.put_object(&self.bucket, &key, archive).await?;
+        Ok(key)
+    }
+
+    pub async fn get_mission_workspace(&self, mission_id: &str) -> anyhow::Result<Vec<u8>> {
+        let key = WorkspaceKeyLayout::mission_workspace(mission_id);
+        self.storage.get_object(&self.bucket, &key).await
+    }
+
     pub async fn put_base_repo_archive(
         &self,
         owner: &str,
@@ -107,6 +134,59 @@ impl WorkspaceStore {
         Ok(key)
     }
 
+    pub async fn get_base_repo_archive(
+        &self,
+        owner: &str,
+        repo: &str,
+        sha: &str,
+    ) -> anyhow::Result<Vec<u8>> {
+        let key = WorkspaceKeyLayout::base_repo_archive(owner, repo, sha);
+        self.storage.get_object(&self.bucket, &key).await
+    }
+
+    pub async fn put_dependency_cache(
+        &self,
+        lang: &str,
+        repo_hash: &str,
+        archive: Vec<u8>,
+    ) -> anyhow::Result<(String, String)> {
+        let key = WorkspaceKeyLayout::dependency_cache(lang, repo_hash);
+        let sha_key = WorkspaceKeyLayout::dependency_cache_sha(lang, repo_hash);
+        let digest = sha256_hex(&archive);
+        self.storage.put_object(&self.bucket, &key, archive).await?;
+        self.storage
+            .put_object(&self.bucket, &sha_key, digest.as_bytes().to_vec())
+            .await?;
+        Ok((key, digest))
+    }
+
+    /// Loads and verifies a dependency cache archive; returns `Ok(None)` if absent or checksum fails.
+    pub async fn get_verified_dependency_cache(
+        &self,
+        lang: &str,
+        repo_hash: &str,
+    ) -> anyhow::Result<Option<Vec<u8>>> {
+        let key = WorkspaceKeyLayout::dependency_cache(lang, repo_hash);
+        let sha_key = WorkspaceKeyLayout::dependency_cache_sha(lang, repo_hash);
+        if !self.has_object(&key).await? || !self.has_object(&sha_key).await? {
+            return Ok(None);
+        }
+        let expected_bytes = self.storage.get_object(&self.bucket, &sha_key).await?;
+        let expected = String::from_utf8(expected_bytes)?;
+        let archive = self.storage.get_object(&self.bucket, &key).await?;
+        if !verify_sha256(&archive, &expected) {
+            tracing::warn!(
+                lang = lang,
+                repo_hash = repo_hash,
+                key = %key,
+                "Dependency cache SHA-256 mismatch; ignoring cached archive"
+            );
+            return Ok(None);
+        }
+        Ok(Some(archive))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub async fn put_ast_archive(
         &self,
         owner: &str,
@@ -150,6 +230,9 @@ impl WorkspaceStore {
         repo: &str,
     ) -> anyhow::Result<Option<(AstCacheMetadata, Vec<u8>)>> {
         let meta_key = WorkspaceKeyLayout::ast_latest(owner, repo);
+        if !self.has_object(&meta_key).await? {
+            return Ok(None);
+        }
         let meta_bytes = self.storage.get_object(&self.bucket, &meta_key).await?;
         let meta: AstCacheMetadata = serde_json::from_slice(&meta_bytes)?;
         let archive = self
