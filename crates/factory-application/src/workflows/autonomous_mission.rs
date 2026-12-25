@@ -1327,7 +1327,7 @@ pub fn create_mission_workflow_with_clients(
                 // Incremental deepwiki-rs AST index with SHA-256 verification and clean rebuild fallback
                 let graph_file = repo_dir.join(".deepwiki/graph.json");
                 let mut ast_cache_hit = false;
-                let mut ast_mode = "cold_full_build";
+                let ast_mode: &str;
                 let mut ast_archive_key =
                     WorkspaceKeyLayout::ast_archive(owner, repo_name, &base_sha);
 
