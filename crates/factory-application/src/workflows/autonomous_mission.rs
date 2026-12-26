@@ -2855,6 +2855,14 @@ pub fn create_mission_workflow_with_clients(
                         )
                         .await?;
 
+                    // Fail fast on sandbox infrastructure errors instead of burning LLM repair tokens
+                    if last_error.contains("Sandbox workspace hydration job") {
+                        anyhow::bail!(
+                            "Sandbox hydration infrastructure failure (skipping LLM repair): {}",
+                            last_error
+                        );
+                    }
+
                     // Active TDD self-repair when running against a hydrated workspace PVC
                     if current_ws_spec.is_some()
                         && let Some(ref repo_dir) = local_repo_dir

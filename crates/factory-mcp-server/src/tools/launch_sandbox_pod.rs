@@ -323,7 +323,7 @@ if [ -n "${CACHE_URL:-}" ] && [ -n "${CACHE_SHA256:-}" ]; then
   tar --zstd -xf /tmp/cache.tar.zst -C /workspace/cache
   rm -f /tmp/cache.tar.zst
 fi
-chmod -R a+rwX /workspace
+chmod -R u+rwX /workspace/repo /workspace/cache 2>/dev/null || true
 echo "[hydrator] hydration complete"
 "#;
 
@@ -749,7 +749,7 @@ impl Tool for LaunchSandboxPodTool {
             if !hydrate_ok {
                 let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
                 anyhow::bail!(
-                    "Sandbox workspace hydration job '{}' failed or timed out. Logs:\n{}",
+                    "Sandbox workspace hydration job '{}' did not succeed. Logs:\n{}",
                     hjob_name,
                     hydrate_logs
                 );
