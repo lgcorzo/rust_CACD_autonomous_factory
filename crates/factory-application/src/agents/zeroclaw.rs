@@ -159,26 +159,7 @@ impl ZeroClawAgent {
         }
 
         // 2. Sandbox Orchestration (Skill)
-        // Check if task_description is code, contains code blocks, or is a natural language SDD instruction
-        let code_payload = if task_description.contains("```")
-            || task_description.contains("import ")
-            || task_description.contains("def ")
-            || task_description.contains("print(")
-            || task_description.contains("print ")
-            || task_description.contains(" = ")
-            || task_description.contains("class ")
-            || task_description.contains("fn main")
-        {
-            task_description.to_string()
-        } else {
-            let files_summary = files.join(", ");
-            let escaped_task = serde_json::to_string(&format!(
-                "[ZeroClawAgent] Executing SDD task: {} | target_files: [{}]",
-                task_description, files_summary
-            ))
-            .unwrap_or_else(|_| "\"Failed to format task description\"".to_string());
-            format!("import sys\nprint({})", escaped_task)
-        };
+        let code_payload = Self::build_sandbox_code_payload(task_description, files);
 
         let priority = factory_core::config::InferencePriorityClass::StandardExecution
             .as_header_value()
@@ -207,6 +188,86 @@ impl ZeroClawAgent {
             .await?;
 
         Ok(result)
+    }
+
+    /// Builds the Python sandbox payload for `launch_sandbox_pod`, wrapping natural-language
+    /// SDD task descriptions in a safe `print(...)` call so embedded code snippets (e.g.
+    /// `def compute_median(...)` or fenced Rust blocks) are never executed directly as Python.
+    pub fn build_sandbox_code_payload(task_description: &str, files: &[String]) -> String {
+        let trimmed = task_description.trim();
+        let is_raw_python = if trimmed.is_empty() {
+            false
+        } else {
+            const PROSE_PREFIXES: &[&str] = &[
+                "Title:",
+                "Description:",
+                "# ",
+                "## ",
+                "- [ ]",
+                "- [x]",
+                "[P]",
+                "Edit ",
+                "Extend ",
+                "Implement ",
+                "Add ",
+                "Create ",
+                "Fix ",
+                "Update ",
+                "Refactor ",
+                "Remove ",
+                "Write ",
+                "Test ",
+            ];
+            const NON_PYTHON_FENCES: &[&str] = &[
+                "```rust", "```toml", "```yaml", "```json", "```bash", "```sh", "```go", "```ts",
+                "```js",
+            ];
+            let looks_like_prose = PROSE_PREFIXES.iter().any(|p| trimmed.starts_with(p))
+                || trimmed.contains("\nDescription:")
+                || NON_PYTHON_FENCES.iter().any(|f| trimmed.contains(f));
+
+            if looks_like_prose {
+                false
+            } else {
+                let is_pure_fenced_python = (trimmed.starts_with("```python")
+                    || trimmed.starts_with("```"))
+                    && trimmed.ends_with("```")
+                    && trimmed.matches("```").count() == 2;
+
+                let first_line = trimmed
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("");
+                const PYTHON_STARTERS: &[&str] = &[
+                    "import ", "from ", "def ", "class ", "print(", "print ", "assert ", "for ",
+                    "while ", "if ", "with ", "try:", "@",
+                ];
+                let starts_with_python = PYTHON_STARTERS.iter().any(|p| first_line.starts_with(p));
+                let is_single_line_assignment = trimmed.lines().count() == 1
+                    && first_line.split_once(" = ").is_some_and(|(lhs, _)| {
+                        let mut chars = lhs.chars();
+                        chars
+                            .next()
+                            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    });
+
+                is_pure_fenced_python || starts_with_python || is_single_line_assignment
+            }
+        };
+
+        if is_raw_python {
+            task_description.to_string()
+        } else {
+            let files_summary = files.join(", ");
+            let escaped_task = serde_json::to_string(&format!(
+                "[ZeroClawAgent] Executing SDD task: {} | target_files: [{}]",
+                task_description, files_summary
+            ))
+            .unwrap_or_else(|_| "\"Failed to format task description\"".to_string());
+            format!("import sys\nprint({})", escaped_task)
+        }
     }
 
     /// Synthesizes SDD deliverable file contents for a target path.
@@ -1072,5 +1133,28 @@ mod tests_only_goal_tests {
         assert!(ctx.contains("pub struct Input"));
         assert!(!ctx.contains("missing/mod_name"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_build_sandbox_code_payload_wraps_prose_with_python_signature() {
+        let desc = "Title: feat(utils): add compute_median\nDescription: Add `def compute_median(samples: list[float]) -> float:`";
+        let payload =
+            ZeroClawAgent::build_sandbox_code_payload(desc, &["src/utils.py".to_string()]);
+        assert!(payload.starts_with("import sys\nprint("));
+        assert!(payload.contains("compute_median"));
+    }
+
+    #[test]
+    fn test_build_sandbox_code_payload_wraps_prose_with_rust_fence() {
+        let desc = "Title: feat(http): add /health\n```rust\npub struct HealthStatus {}\n```";
+        let payload = ZeroClawAgent::build_sandbox_code_payload(desc, &["src/dtos.rs".to_string()]);
+        assert!(payload.starts_with("import sys\nprint("));
+        assert!(payload.contains("HealthStatus"));
+    }
+
+    #[test]
+    fn test_build_sandbox_code_payload_preserves_raw_python_code() {
+        let raw = "import sys\nprint('ok')";
+        assert_eq!(ZeroClawAgent::build_sandbox_code_payload(raw, &[]), raw);
     }
 }
