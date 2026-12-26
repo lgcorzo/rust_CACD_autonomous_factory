@@ -205,7 +205,7 @@ impl PipelineRemediationService {
             .or(classification.test_name.as_deref())
             .unwrap_or("unknown");
 
-        let log_excerpt: String = event.error_log.chars().take(2500).collect();
+        let log_excerpt = extract_relevant_error_log(&event.error_log, 3500);
         let goal = format!(
             "Fix {:?} error in {} (PR #{:?}, branch `{}`): {} in `{}` (line {:?})\n\nFailing job: {}\nFailing step: {}\nRun URL: {}\n\nError log excerpt:\n```\n{}\n```",
             classification.category,
@@ -490,6 +490,36 @@ impl PipelineRemediationService {
 
         Ok(())
     }
+}
+
+fn extract_relevant_error_log(log: &str, max_chars: usize) -> String {
+    const ERROR_MARKERS: &[&str] = &[
+        "error[",
+        "error:",
+        "FAILED",
+        "panicked at",
+        "Traceback (most recent call last)",
+        "AssertionError",
+        "SyntaxError",
+        "TypeError",
+    ];
+    let lines: Vec<&str> = log.lines().collect();
+    if let Some(idx) = lines
+        .iter()
+        .rposition(|line| ERROR_MARKERS.iter().any(|m| line.contains(m)))
+    {
+        let start = idx.saturating_sub(15);
+        let end = (idx + 35).min(lines.len());
+        return lines[start..end]
+            .join("\n")
+            .chars()
+            .take(max_chars)
+            .collect();
+    }
+    let char_count = log.chars().count();
+    log.chars()
+        .skip(char_count.saturating_sub(max_chars))
+        .collect()
 }
 
 #[cfg(test)]
@@ -916,5 +946,21 @@ mod tests {
             RemediationStatus::Escalated,
             "Third failure: should escalate to human"
         );
+    }
+
+    #[test]
+    fn test_extract_relevant_error_log_centers_on_compiler_error() {
+        let header = (0..120)
+            .map(|i| format!("2026-12-26T14:09:55Z runner setup banner line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let body = "error[E0308]: mismatched types\n  --> src/infrastructure/tools/jira.rs:160:42\n   |\n   | expected `u32`, found `&str`";
+        let footer = "\nCleaning up orphan processes\nPost checkout done";
+        let full = format!("{header}\n{body}{footer}");
+        assert!(full.len() > 3000);
+
+        let excerpt = extract_relevant_error_log(&full, 3500);
+        assert!(excerpt.contains("E0308"));
+        assert!(excerpt.contains("src/infrastructure/tools/jira.rs"));
     }
 }

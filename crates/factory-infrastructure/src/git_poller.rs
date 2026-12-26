@@ -6,9 +6,16 @@ use factory_core::{PRCommentEvent, PRDirective, PolledIssueEvent, PollerSyncCurs
 use std::sync::Arc;
 
 const POLLER_LOOKBACK_SECS: i64 = 120;
+const PIPELINE_LOOKBACK_SECS: i64 = 86_400;
 
 fn cursor_since_with_lookback(cursor: Option<&PollerSyncCursor>) -> Option<chrono::DateTime<Utc>> {
     cursor.map(|c| c.last_polled_at - chrono::Duration::seconds(POLLER_LOOKBACK_SECS))
+}
+
+fn pipeline_since_with_lookback(
+    cursor: Option<&PollerSyncCursor>,
+) -> Option<chrono::DateTime<Utc>> {
+    cursor.map(|c| c.last_polled_at - chrono::Duration::seconds(PIPELINE_LOOKBACK_SECS))
 }
 
 pub struct GitPlatformPoller {
@@ -512,7 +519,7 @@ impl GitPlatformPoller {
 
         let cursor_key = format!("github:{}:pipelines", repo);
         let cursor = self.cursor_store.get_cursor(&cursor_key).await?;
-        let since = cursor.as_ref().map(|c| c.last_polled_at);
+        let since = pipeline_since_with_lookback(cursor.as_ref());
 
         let runs = client.list_failed_workflow_runs(repo, since).await?;
         let mut events = Vec::new();
@@ -657,7 +664,7 @@ impl GitPlatformPoller {
 
         let cursor_key = format!("gitlab:{}:pipelines", project);
         let cursor = self.cursor_store.get_cursor(&cursor_key).await?;
-        let since = cursor.as_ref().map(|c| c.last_polled_at);
+        let since = pipeline_since_with_lookback(cursor.as_ref());
 
         let pipelines = client.list_failed_pipelines(project, since).await?;
         let mut events = Vec::new();
@@ -1644,5 +1651,53 @@ mod tests {
         let events = poller.poll_github_issues("my-org/my-repo").await.unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].issue_number, 11);
+    }
+
+    #[tokio::test]
+    async fn test_github_pipeline_poller_applies_24h_lookback_window() {
+        use crate::github::{GithubPullRequest, GithubWorkflowBranchRef};
+
+        let t0 = Utc::now();
+        let expected_since = t0 - chrono::Duration::seconds(PIPELINE_LOOKBACK_SECS);
+        let cursor_store = Arc::new(InMemoryCursorStore::new());
+        cursor_store
+            .save_cursor(&PollerSyncCursor {
+                source_key: "github:my-org/my-repo:pipelines".to_string(),
+                last_polled_at: t0,
+                last_processed_id: 9000,
+                processed_hashes: vec![],
+            })
+            .await
+            .unwrap();
+
+        let mut mock_gh = MockGithubClient::new();
+        mock_gh
+            .expect_list_active_pull_requests()
+            .returning(|_repo| {
+                Ok(vec![GithubPullRequest {
+                    id: 1,
+                    number: 297,
+                    title: "PR 297".to_string(),
+                    body: None,
+                    html_url: "https://github.com/my-org/my-repo/pull/297".to_string(),
+                    state: "open".to_string(),
+                    updated_at: Some(Utc::now()),
+                    head: Some(GithubWorkflowBranchRef {
+                        branch_ref: Some("feat/jira".to_string()),
+                        sha: Some("580955fe".to_string()),
+                    }),
+                }])
+            });
+        mock_gh
+            .expect_list_failed_workflow_runs()
+            .withf(move |_repo, since| *since == Some(expected_since))
+            .returning(|_repo, _since| Ok(vec![]));
+
+        let poller = GitPlatformPoller::new(Some(Arc::new(mock_gh)), None, cursor_store);
+        let events = poller
+            .poll_github_pipeline_runs("my-org/my-repo")
+            .await
+            .unwrap();
+        assert!(events.is_empty());
     }
 }
