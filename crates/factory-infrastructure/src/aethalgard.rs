@@ -38,6 +38,14 @@ impl AethalgardClient for HttpAethalgardClient {
         mission_id: &str,
         error_details: &str,
     ) -> anyhow::Result<()> {
+        if self.webhook_url.trim().is_empty() {
+            tracing::info!(
+                mission_id = mission_id,
+                "Aethalgard webhook URL is unset; skipping external remediation webhook"
+            );
+            return Ok(());
+        }
+
         let payload = json!({
             "jsonrpc": "2.0",
             "method": "notify_remediation",
@@ -78,5 +86,25 @@ impl AethalgardClient for HttpAethalgardClient {
             return Ok(false);
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn notify_remediation_skips_when_webhook_url_unset() {
+        let client = HttpAethalgardClient::new("".to_string());
+        client
+            .notify_remediation("mission-test", "sample error")
+            .await
+            .expect("empty webhook URL must skip cleanly without HTTP call");
+
+        let client_ws = HttpAethalgardClient::new("   ".to_string());
+        client_ws
+            .notify_remediation("mission-test", "sample error")
+            .await
+            .expect("whitespace webhook URL must skip cleanly");
     }
 }
