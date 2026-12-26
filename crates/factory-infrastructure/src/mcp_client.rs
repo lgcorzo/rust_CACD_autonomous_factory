@@ -73,8 +73,13 @@ impl McpClient for McpHttpClient {
 
 impl McpHttpClient {
     pub fn new(base_url: String) -> Self {
+        let client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(660))
+            .build()
+            .unwrap_or_else(|_| Client::new());
         Self {
-            client: Client::new(),
+            client,
             base_url,
             bearer_token: None,
         }

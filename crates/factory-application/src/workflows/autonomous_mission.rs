@@ -487,6 +487,10 @@ pub struct MissionInput {
     #[serde(default)]
     pub issue_number: Option<u64>,
     #[serde(default)]
+    pub target_branch: Option<String>,
+    #[serde(default)]
+    pub pr_number: Option<u64>,
+    #[serde(default)]
     pub credential_ref: Option<CredentialSessionRef>,
     #[serde(default)]
     pub verifiable_credential: Option<factory_core::security::nhi::VerifiableCredential>,
@@ -586,6 +590,8 @@ impl MissionInput {
             source_platform: None,
             repository: None,
             issue_number: None,
+            target_branch: None,
+            pr_number: None,
             credential_ref: None,
             verifiable_credential: None,
         })
@@ -957,7 +963,7 @@ fn parse_deepwiki_counts(graph_path: &Path) -> (usize, usize) {
     (files, symbols)
 }
 
-fn clone_full_repo(repo: &str, dest_dir: &Path) -> anyhow::Result<()> {
+fn clone_full_repo(repo: &str, branch: &str, dest_dir: &Path) -> anyhow::Result<()> {
     if dest_dir.exists() {
         let _ = std::fs::remove_dir_all(dest_dir);
     }
@@ -979,12 +985,12 @@ fn clone_full_repo(repo: &str, dest_dir: &Path) -> anyhow::Result<()> {
         ]);
     }
     let out = cmd
-        .args(["clone", "--branch", "main", "--single-branch", &url])
+        .args(["clone", "--branch", branch, "--single-branch", &url])
         .arg(dest_dir)
         .output()?;
     if !out.status.success() {
         anyhow::bail!(
-            "git clone failed for {repo}: {}",
+            "git clone failed for {repo}@{branch}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
     }
@@ -1283,8 +1289,15 @@ pub fn create_mission_workflow_with_clients(
                     }));
                 };
 
+                let clone_branch = input
+                    .target_branch
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|b| !b.is_empty())
+                    .unwrap_or("main");
+
                 let base_sha_hint = if let Some(gh) = gh_client.as_ref() {
-                    gh.get_branch_head_sha(repo, "main").await.ok()
+                    gh.get_branch_head_sha(repo, clone_branch).await.ok()
                 } else {
                     None
                 };
@@ -1302,7 +1315,7 @@ pub fn create_mission_workflow_with_clients(
                         base_archive_hit = true;
                         sha.clone()
                     } else {
-                        clone_full_repo(repo, &repo_dir)?;
+                        clone_full_repo(repo, clone_branch, &repo_dir)?;
                         let resolved = git_head_sha(&repo_dir).unwrap_or_else(|_| sha.clone());
                         let tar_path = m_root.join("base.tar.zst");
                         let bytes = archive_dir_zst(&repo_dir, &tar_path)?;
@@ -1312,7 +1325,7 @@ pub fn create_mission_workflow_with_clients(
                         resolved
                     }
                 } else {
-                    clone_full_repo(repo, &repo_dir)?;
+                    clone_full_repo(repo, clone_branch, &repo_dir)?;
                     let resolved = git_head_sha(&repo_dir)?;
                     let tar_path = m_root.join("base.tar.zst");
                     let bytes = archive_dir_zst(&repo_dir, &tar_path)?;
@@ -1889,7 +1902,16 @@ pub fn create_mission_workflow_with_clients(
                             let kafka = kafka_client.clone();
                             let m_id = mission_id.clone();
                             let mgr = wt_manager.clone();
+                            let base_repo_dir = local_repo_dir.clone();
+                            let gh_lane = gh_client.clone();
+                            let target_repo_lane = target_repo_check.to_string();
                             let lane_id = format!("lane-{}", task.id.to_lowercase());
+                            let lane_branch_ref = input
+                                .target_branch
+                                .as_deref()
+                                .filter(|b| !b.trim().is_empty())
+                                .unwrap_or("main")
+                                .to_string();
 
                             join_set.spawn(async move {
                                 let _permit = sem.acquire_owned().await?;
@@ -1908,6 +1930,7 @@ pub fn create_mission_workflow_with_clients(
                                     .map(|l| l.branch_name.clone())
                                     .unwrap_or_else(|| format!("swarm/{}/{}", m_id, lane_id));
                                 let wt_path = lane_wt.as_ref().map(|l| l.path.clone());
+                                let effective_wt = wt_path.as_deref().or(base_repo_dir.as_deref());
 
                                 let _ = kafka
                                     .publish_thought(
@@ -1920,12 +1943,44 @@ pub fn create_mission_workflow_with_clients(
                                     )
                                     .await;
 
+                                let mut existing_files = std::collections::HashMap::new();
+                                let mut prefetch_targets = task.target_files.clone();
+                                for extracted in
+                                    RustantAgent::extract_target_files_from_goal(&task.description)
+                                {
+                                    if !prefetch_targets.contains(&extracted) {
+                                        prefetch_targets.push(extracted);
+                                    }
+                                }
+                                for target_path in &prefetch_targets {
+                                    let rel = target_path.trim_start_matches("./");
+                                    if let Some(dir) = effective_wt
+                                        && let Ok(content) = std::fs::read_to_string(dir.join(rel))
+                                    {
+                                        existing_files.insert(target_path.clone(), content);
+                                        continue;
+                                    }
+                                    if let Some(gh) =
+                                        gh_lane.as_ref().filter(|_| !target_repo_lane.is_empty())
+                                        && let Ok(Some(content)) = gh
+                                            .get_file_content(
+                                                &target_repo_lane,
+                                                target_path,
+                                                &lane_branch_ref,
+                                            )
+                                            .await
+                                    {
+                                        existing_files.insert(target_path.clone(), content);
+                                    }
+                                }
+
                                 let lane_agent = ZeroClawAgent::new(mcp, aeth);
                                 let exec_res = lane_agent
-                                    .execute_tdd_task_in_worktree(
+                                    .execute_tdd_task_with_repo_context(
                                         &m_id,
                                         &task,
-                                        wt_path.as_deref(),
+                                        &existing_files,
+                                        effective_wt,
                                     )
                                     .await;
 
@@ -2163,6 +2218,7 @@ pub fn create_mission_workflow_with_clients(
 
                 let mut changes_patch_key: Option<String> = None;
                 let mut workspace_archive_key: Option<String> = None;
+                let mut workspace_archive_sha256: Option<String> = None;
                 if let Some(ref store) = ws_store {
                     if let Ok(pk) = store
                         .put_mission_patch(&mission_id, changes_patch.as_bytes())
@@ -2173,9 +2229,11 @@ pub fn create_mission_workflow_with_clients(
                     if let Some(ref repo_dir) = local_repo_dir {
                         let tar_path = mission_root_dir(&mission_id).join("workspace.tar.zst");
                         if let Ok(bytes) = archive_dir_zst(repo_dir, &tar_path)
-                            && let Ok(wk) = store.put_mission_workspace(&mission_id, bytes).await
+                            && let Ok((wk, wsha)) =
+                                store.put_mission_workspace_with_sha(&mission_id, bytes).await
                         {
                             workspace_archive_key = Some(wk);
+                            workspace_archive_sha256 = Some(wsha);
                         }
                     }
                 }
@@ -2193,6 +2251,7 @@ pub fn create_mission_workflow_with_clients(
                     "changes_patch_key": changes_patch_key,
                     "diff_sha256": diff_sha256,
                     "workspace_archive_key": workspace_archive_key,
+                    "workspace_archive_sha256": workspace_archive_sha256,
                     "local_repo_path": local_repo_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
                 });
                 let extracted_for_cache = extract_delivery_artifacts(&result_val);
@@ -2397,6 +2456,7 @@ pub fn create_mission_workflow_with_clients(
     let ws_cell_val = workspace_store_cell.clone();
     let mission_fetch_cache_val = mission_fetch_cache.clone();
     let mission_exec_cache_val = mission_exec_cache.clone();
+    let mission_artifacts_val = mission_artifacts.clone();
     let validation_sem_task = validation_sem.clone();
     let validation_task = hatchet
         .task("zeroclaw-validate", move |input: MissionInput, ctx| {
@@ -2408,6 +2468,7 @@ pub fn create_mission_workflow_with_clients(
             let ws_cell = ws_cell_val.clone();
             let mission_fetch_cache = mission_fetch_cache_val.clone();
             let mission_exec_cache = mission_exec_cache_val.clone();
+            let mission_artifacts = mission_artifacts_val.clone();
             let val_sem = validation_sem_task.clone();
             let mission_id = input
                 .mission_id
@@ -2467,23 +2528,48 @@ pub fn create_mission_workflow_with_clients(
                 let detected_test_cmd = fetch_out["toolchain"]["test_cmd"]
                     .as_str()
                     .unwrap_or("cargo test --offline");
-                let has_warmed_cache = if let (Some(store), Some(repo_dir)) = (
-                    get_workspace_store(&ws_cell).await,
-                    local_repo_dir.as_ref(),
-                ) {
-                    if let Some(lock_hash) = compute_lockfile_hash(repo_dir, detected_lang) {
+                let ws_store_opt = get_workspace_store(&ws_cell).await;
+                let lock_hash_opt = local_repo_dir
+                    .as_ref()
+                    .and_then(|repo_dir| compute_lockfile_hash(repo_dir, detected_lang));
+                let presigned_cache = if let (Some(store), Some(lock_hash)) =
+                    (ws_store_opt.as_ref(), lock_hash_opt.as_ref())
+                {
+                    store
+                        .presign_dependency_cache(detected_lang, lock_hash, 600)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                let has_warmed_cache = presigned_cache.is_some();
+
+                let mut current_ws_sha = exec_out["workspace_archive_sha256"]
+                    .as_str()
+                    .map(str::to_string);
+                let mut current_ws_spec: Option<serde_json::Value> =
+                    if let (Some(store), Some((cache_url, cache_sha)), Some(ws_sha)) = (
+                        ws_store_opt.as_ref(),
+                        presigned_cache.as_ref(),
+                        current_ws_sha.as_ref(),
+                    ) {
                         store
-                            .get_verified_dependency_cache(detected_lang, &lock_hash)
+                            .presign_mission_workspace(&mission_id, 600)
                             .await
                             .ok()
-                            .flatten()
-                            .is_some()
+                            .map(|ws_url| {
+                                serde_json::json!({
+                                    "workspace_url": ws_url,
+                                    "workspace_sha256": ws_sha,
+                                    "cache_url": cache_url,
+                                    "cache_sha256": cache_sha,
+                                    "cache_lang": detected_lang,
+                                })
+                            })
                     } else {
-                        false
-                    }
-                } else {
-                    false
-                };
+                        None
+                    };
 
                 if !has_warmed_cache && exec_has_real_code {
                     let msg = "No warmed offline dependency cache available in MinIO; standalone formatting verified offline and full test suite delegated to PR GitHub Actions CI.";
@@ -2510,19 +2596,51 @@ pub fn create_mission_workflow_with_clients(
 
                 loop {
                     attempt += 1;
-                    match zeroclaw.validate_mission(&mission_id, detected_test_cmd).await {
+                    match zeroclaw
+                        .validate_mission_with_workspace(
+                            &mission_id,
+                            detected_test_cmd,
+                            current_ws_spec.as_ref(),
+                        )
+                        .await
+                    {
                         Ok(raw_res) => {
                             tracing::info!("Raw validation response: {:?}", raw_res);
                             let mut status = String::new();
                             let mut last_err_msg = "Unknown test failure".to_string();
+                            let mut sandbox_job_name = String::new();
+                            let mut duration_ms = 0u64;
+                            let mut exit_code_val: Option<i64> = None;
+                            let mut stdout_excerpt = String::new();
                             #[allow(clippy::collapsible_if)]
                             if let Some(content) = raw_res["content"].as_array().and_then(|c| c.first()) {
                                 if let Some(text) = content["text"].as_str() {
                                     tracing::info!("Parsed validation text: {}", text);
                                     if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) {
                                         status = parsed["status"].as_str().unwrap_or("").to_string();
-                                        tracing::info!("Extracted status: {}", status);
-                                        last_err_msg = parsed["error"].as_str().unwrap_or("Unknown test failure").to_string();
+                                        duration_ms = parsed["duration_ms"].as_u64().unwrap_or(0);
+                                        exit_code_val = parsed["exit_code"].as_i64();
+                                        sandbox_job_name = parsed["attestation"]["job_name"]
+                                            .as_str()
+                                            .unwrap_or("")
+                                            .to_string();
+                                        stdout_excerpt = parsed["stdout"]
+                                            .as_str()
+                                            .unwrap_or("")
+                                            .chars()
+                                            .take(600)
+                                            .collect();
+                                        let stderr_str = parsed["stderr"].as_str().unwrap_or("");
+                                        let out_str = parsed["stdout"].as_str().unwrap_or("");
+                                        let err_fallback = parsed["error"].as_str().unwrap_or("");
+                                        let combined = format!("{}\n{}\n{}", err_fallback, stderr_str, out_str)
+                                            .trim()
+                                            .to_string();
+                                        last_err_msg = if combined.is_empty() {
+                                            "Unknown test failure".to_string()
+                                        } else {
+                                            combined.chars().take(4000).collect()
+                                        };
                                     }
                                 }
                             }
@@ -2531,12 +2649,32 @@ pub fn create_mission_workflow_with_clients(
                                     .publish_thought(&mission_id, "Validation passed", "zeroclaw")
                                     .await?;
 
+                                let (title, details) = if current_ws_spec.is_some() {
+                                    (
+                                        "🧪 Validation Verified (Offline gVisor Sandbox)",
+                                        format!(
+                                            "Command `{}` passed inside air-gapped gVisor sandbox (`network-mode=offline`, attempt `{}/{}`, duration `{}ms`, exit_code `{:?}`, job `{}`).\n\n```\n{}\n```",
+                                            detected_test_cmd,
+                                            attempt,
+                                            max_retries,
+                                            duration_ms,
+                                            exit_code_val,
+                                            if sandbox_job_name.is_empty() { "unknown" } else { &sandbox_job_name },
+                                            stdout_excerpt
+                                        ),
+                                    )
+                                } else {
+                                    (
+                                        "🧪 Validation Verified",
+                                        "Test suite verified with 100% pass rate. No regressions detected.".to_string(),
+                                    )
+                                };
                                 post_mission_milestone(
                                     &gl_client,
                                     &gh_client,
                                     &input,
-                                    "🧪 Validation Verified",
-                                    "Test suite verified with 100% pass rate. No regressions detected.",
+                                    title,
+                                    &details,
                                 )
                                 .await;
 
@@ -2717,10 +2855,129 @@ pub fn create_mission_workflow_with_clients(
                         )
                         .await?;
 
-                    // SIM-4: Actively generate patch for failing code instead of sleeping
-                    let fix_task = format!("Fix the following failing tests/code:\n{}", last_error);
-                    if let Err(e) = zeroclaw.execute_task(&mission_id, &fix_task, &[]).await {
-                        tracing::error!("Failed to execute patch task: {}", e);
+                    // Active TDD self-repair when running against a hydrated workspace PVC
+                    if current_ws_spec.is_some()
+                        && let Some(ref repo_dir) = local_repo_dir
+                        && let Some(ref store) = ws_store_opt
+                    {
+                        let code_targets: Vec<String> = touched_files
+                            .iter()
+                            .filter(|p| is_real_code_artifact(p))
+                            .cloned()
+                            .collect();
+                        let mut repaired_any = false;
+                        let mut updated_arts: Vec<serde_json::Value> = exec_out["artifacts"]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default();
+                        for target_rel in &code_targets {
+                            let full_p = repo_dir.join(target_rel.trim_start_matches("./"));
+                            let existing_src = std::fs::read_to_string(&full_p).ok();
+                            let repair_task = SddTaskItem {
+                                id: format!("REPAIR-{}", attempt),
+                                description: format!(
+                                    "Fix compilation/test failure reported by `{}`:\n\n{}\n\nOriginal mission goal:\n{}",
+                                    detected_test_cmd, last_error, input.goal
+                                ),
+                                is_parallel: false,
+                                dependencies: vec![],
+                                target_files: vec![target_rel.clone()],
+                            };
+                            match ZeroClawAgent::synthesize_code_with_llm(
+                                &mission_id,
+                                &repair_task,
+                                target_rel,
+                                existing_src.as_deref(),
+                                Some(repo_dir),
+                            )
+                            .await
+                            {
+                                Ok(art) => {
+                                    if let Some(new_content) = art["content"].as_str() {
+                                        let _ = std::fs::write(&full_p, new_content);
+                                        let _ = format_modified_file(&full_p);
+                                        let final_content = std::fs::read_to_string(&full_p)
+                                            .unwrap_or_else(|_| new_content.to_string());
+                                        let new_art = serde_json::json!({
+                                            "path": target_rel,
+                                            "content": final_content,
+                                        });
+                                        if let Some(slot) = updated_arts
+                                            .iter_mut()
+                                            .find(|a| a["path"].as_str() == Some(target_rel.as_str()))
+                                        {
+                                            *slot = new_art;
+                                        } else {
+                                            updated_arts.push(new_art);
+                                        }
+                                        repaired_any = true;
+                                    }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        "[zeroclaw-validate:{}] TDD repair synthesis failed for {}: {}",
+                                        mission_id,
+                                        target_rel,
+                                        e
+                                    );
+                                }
+                            }
+                        }
+                        if repaired_any {
+                            let new_patch = compute_git_diff(repo_dir, &touched_files);
+                            let _ = store
+                                .put_mission_patch(&mission_id, new_patch.as_bytes())
+                                .await;
+                            let tar_path =
+                                mission_root_dir(&mission_id).join("workspace-repair.tar.zst");
+                            if let Ok(bytes) = archive_dir_zst(repo_dir, &tar_path)
+                                && let Ok((_wk, new_sha)) =
+                                    store.put_mission_workspace_with_sha(&mission_id, bytes).await
+                                && let Ok(new_url) =
+                                    store.presign_mission_workspace(&mission_id, 600).await
+                                && let Some((cache_url, cache_sha)) = presigned_cache.as_ref()
+                            {
+                                current_ws_sha = Some(new_sha.clone());
+                                current_ws_spec = Some(serde_json::json!({
+                                    "workspace_url": new_url,
+                                    "workspace_sha256": new_sha,
+                                    "cache_url": cache_url,
+                                    "cache_sha256": cache_sha,
+                                    "cache_lang": detected_lang,
+                                }));
+                            }
+                            let mut updated_exec = exec_out.clone();
+                            if let Some(obj) = updated_exec.as_object_mut() {
+                                obj.insert(
+                                    "artifacts".to_string(),
+                                    serde_json::json!(updated_arts),
+                                );
+                                obj.insert(
+                                    "changes_patch".to_string(),
+                                    serde_json::json!(new_patch),
+                                );
+                                obj.insert(
+                                    "workspace_archive_sha256".to_string(),
+                                    serde_json::json!(current_ws_sha),
+                                );
+                            }
+                            let extracted = extract_delivery_artifacts(&updated_exec);
+                            if !extracted.is_empty() {
+                                mission_artifacts
+                                    .write()
+                                    .await
+                                    .insert(mission_id.clone(), extracted);
+                            }
+                            mission_exec_cache
+                                .write()
+                                .await
+                                .insert(mission_id.clone(), updated_exec);
+                        }
+                    } else {
+                        let fix_task = format!("Fix the following failing tests/code:\n{}", last_error);
+                        if let Err(e) = zeroclaw.execute_task(&mission_id, &fix_task, &[]).await {
+                            tracing::error!("Failed to execute patch task: {}", e);
+                        }
                     }
                 }
             })
@@ -2921,7 +3178,14 @@ pub fn create_mission_workflow_with_clients(
                         .publish_thought(&mission_id, "Review approved. Creating PR...", "factory")
                         .await?;
 
-                    let branch_name = if let Some(num) = input.issue_number {
+                    let existing_target_branch = input
+                        .target_branch
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|b| !b.is_empty());
+                    let branch_name = if let Some(existing) = existing_target_branch {
+                        existing.to_string()
+                    } else if let Some(num) = input.issue_number {
                         format!(
                             "mission-{}-{}",
                             input
@@ -3005,50 +3269,53 @@ pub fn create_mission_workflow_with_clients(
                         }
                         "github" => {
                             if let Some(gh) = gh_client.as_ref().filter(|_| !repo.is_empty()) {
-                                if let Err(e) = gh.create_branch(repo, &branch_name, "main").await {
+                                if existing_target_branch.is_none()
+                                    && let Err(e) =
+                                        gh.create_branch(repo, &branch_name, "main").await
+                                {
                                     tracing::warn!("Branch {} may already exist or error: {}", branch_name, e);
                                 }
 
                                 let mut committed_evidence = false;
                                 let mut committed_real_code = false;
-                                let delivery_arts = match ctx.parent_output("zeroclaw-execute").await {
-                                    Ok(exec_out) => {
-                                        let exec_keys: Vec<&str> = exec_out
-                                            .as_object()
-                                            .map(|m| m.keys().map(|k| k.as_str()).collect())
-                                            .unwrap_or_default();
-                                        let arts = extract_delivery_artifacts(&exec_out);
-                                        tracing::info!(
-                                            "[factory-deliver:{}] exec_out_keys={:?} delivery_arts={}",
-                                            mission_id,
-                                            exec_keys,
-                                            arts.len()
-                                        );
-                                        arts
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            "[factory-deliver:{}] parent_output(zeroclaw-execute) failed: {}; checking in-process artifact cache",
-                                            mission_id,
-                                            e
-                                        );
-                                        Vec::new()
-                                    }
-                                };
-                                let delivery_arts = if !delivery_arts.is_empty() {
-                                    delivery_arts
-                                } else {
-                                    let cached = mission_artifacts
-                                        .write()
-                                        .await
-                                        .remove(&mission_id)
-                                        .unwrap_or_default();
+                                let mut committed_paths: Vec<String> = Vec::new();
+                                let cached_arts = mission_artifacts
+                                    .write()
+                                    .await
+                                    .remove(&mission_id)
+                                    .unwrap_or_default();
+                                let delivery_arts = if !cached_arts.is_empty() {
                                     tracing::info!(
-                                        "[factory-deliver:{}] loaded {} artifact(s) from in-process cache",
+                                        "[factory-deliver:{}] loaded {} latest artifact(s) from in-process cache (post-repair if applicable)",
                                         mission_id,
-                                        cached.len()
+                                        cached_arts.len()
                                     );
-                                    cached
+                                    cached_arts
+                                } else {
+                                    match ctx.parent_output("zeroclaw-execute").await {
+                                        Ok(exec_out) => {
+                                            let exec_keys: Vec<&str> = exec_out
+                                                .as_object()
+                                                .map(|m| m.keys().map(|k| k.as_str()).collect())
+                                                .unwrap_or_default();
+                                            let arts = extract_delivery_artifacts(&exec_out);
+                                            tracing::info!(
+                                                "[factory-deliver:{}] exec_out_keys={:?} delivery_arts={}",
+                                                mission_id,
+                                                exec_keys,
+                                                arts.len()
+                                            );
+                                            arts
+                                        }
+                                        Err(e) => {
+                                            tracing::warn!(
+                                                "[factory-deliver:{}] parent_output(zeroclaw-execute) failed: {}",
+                                                mission_id,
+                                                e
+                                            );
+                                            Vec::new()
+                                        }
+                                    }
                                 };
                                 for (p, c) in delivery_arts {
                                         if p.starts_with("evidence/missions/") {
@@ -3068,34 +3335,37 @@ pub fn create_mission_workflow_with_clients(
                                         {
                                             tracing::warn!("Failed to commit artifact {}: {}", p, e);
                                             let _ = ctx.log(&format!("Failed to commit {}: {}", p, e)).await;
-                                        } else if p.starts_with("openwiki/")
-                                            || p.starts_with("evidence/missions/")
-                                        {
-                                            let doc_type = if p.starts_with("openwiki/") {
-                                                "wiki_draft"
-                                            } else {
-                                                "mission_evidence"
-                                            };
-                                            let wiki_payload = serde_json::json!({
-                                                "content": c,
-                                                "collection_name": repo.replace('/', "-"),
-                                                "run_with_orchestration": true,
-                                                "metadata": {
-                                                    "title": format!("{}_{}", repo.replace('/', "_"), p.replace('/', "_")),
-                                                    "repository": repo,
-                                                    "branch": branch_name,
-                                                    "mission_id": mission_id,
-                                                    "file_path": p,
-                                                    "verified": "false",
-                                                    "type": doc_type
-                                                }
-                                            });
-                                            if let Err(e) = mcp_client
-                                                .call_tool_json("index_code", wiki_payload)
-                                                .await
+                                        } else {
+                                            committed_paths.push(p.clone());
+                                            if p.starts_with("openwiki/")
+                                                || p.starts_with("evidence/missions/")
                                             {
-                                                tracing::warn!("Non-blocking artifact index_code warning for {}: {}", p, e);
-                                                let _ = ctx.log(&format!("Artifact index_code warning: {}", e)).await;
+                                                let doc_type = if p.starts_with("openwiki/") {
+                                                    "wiki_draft"
+                                                } else {
+                                                    "mission_evidence"
+                                                };
+                                                let wiki_payload = serde_json::json!({
+                                                    "content": c,
+                                                    "collection_name": repo.replace('/', "-"),
+                                                    "run_with_orchestration": true,
+                                                    "metadata": {
+                                                        "title": format!("{}_{}", repo.replace('/', "_"), p.replace('/', "_")),
+                                                        "repository": repo,
+                                                        "branch": branch_name,
+                                                        "mission_id": mission_id,
+                                                        "file_path": p,
+                                                        "verified": "false",
+                                                        "type": doc_type
+                                                    }
+                                                });
+                                                if let Err(e) = mcp_client
+                                                    .call_tool_json("index_code", wiki_payload)
+                                                    .await
+                                                {
+                                                    tracing::warn!("Non-blocking artifact index_code warning for {}: {}", p, e);
+                                                    let _ = ctx.log(&format!("Artifact index_code warning: {}", e)).await;
+                                                }
                                             }
                                         }
                                 }
@@ -3119,53 +3389,66 @@ pub fn create_mission_workflow_with_clients(
                                     });
                                 }
 
-                                if !committed_evidence {
-                                    let mission_doc = format!(
-                                        "# Dark Gravity Mission `{}`\n\n- **Issue**: #{}\n- **Status**: Validated in gVisor & Aethelgard SAST\n",
-                                        mission_id, issue_number
+                                if existing_target_branch.is_some() {
+                                    let pr_num = input.pr_number.unwrap_or(issue_number);
+                                    let pr_url = format!("https://github.com/{repo}/pull/{pr_num}");
+                                    delivered_url = Some(pr_url.clone());
+                                    let update_msg = format!(
+                                        "🔧 **Dark Gravity Follow-Up Commit Applied (`{}`)**\n\n- **Branch**: `{}`\n- **Updated files**: `{:?}`\n- **Status**: Pushed directly to existing PR #{} (awaiting CI + Vertex 4 HITL)",
+                                        mission_id, branch_name, committed_paths, pr_num
                                     );
-                                    if let Err(e) = gh
-                                        .commit_file(
-                                            repo,
-                                            &format!("evidence/missions/{}.md", mission_id),
-                                            &branch_name,
-                                            &format!("[agent] deliver mission {} for #{}", mission_id, issue_number),
-                                            &mission_doc,
-                                        )
-                                        .await
-                                    {
-                                        tracing::warn!("Failed to commit mission evidence file: {}", e);
-                                        let _ = ctx.log(&format!("Failed to commit mission file: {}", e)).await;
-                                    }
-                                }
-
-                                let pr_title = format!(
-                                    "feat: [Dark Gravity] autonomous mission for issue #{}",
-                                    issue_number
-                                );
-                                let pr_desc = format!(
-                                    "Closes #{}\n\nAutomated delivery by Dark Gravity autonomous CA/CD factory.\nMission ID: `{}`",
-                                    issue_number, mission_id
-                                );
-                                match gh.create_pull_request(repo, &pr_title, &branch_name, "main", &pr_desc).await {
-                                    Ok(url) => {
-                                        delivered_url = Some(url.clone());
-                                        let final_msg = format!(
-                                            "🎉 **Dark Gravity Mission Delivered**\n\n- **Branch**: `{}`\n- **Pull Request**: [{}]({})\n- **Status**: Ready for Human Reviewer (Vertex 4)",
-                                            branch_name, url, url
-                                        );
-                                        post_mission_milestone(
-                                            &gl_client,
-                                            &gh_client,
-                                            &input,
-                                            "🚀 Delivery Completed",
-                                            &final_msg,
-                                        )
+                                    let _ = gh
+                                        .post_pull_request_comment(repo, pr_num, &update_msg)
                                         .await;
+                                } else {
+                                    if !committed_evidence {
+                                        let mission_doc = format!(
+                                            "# Dark Gravity Mission `{}`\n\n- **Issue**: #{}\n- **Status**: Validated in gVisor & Aethelgard SAST\n",
+                                            mission_id, issue_number
+                                        );
+                                        if let Err(e) = gh
+                                            .commit_file(
+                                                repo,
+                                                &format!("evidence/missions/{}.md", mission_id),
+                                                &branch_name,
+                                                &format!("[agent] deliver mission {} for #{}", mission_id, issue_number),
+                                                &mission_doc,
+                                            )
+                                            .await
+                                        {
+                                            tracing::warn!("Failed to commit mission evidence file: {}", e);
+                                            let _ = ctx.log(&format!("Failed to commit mission file: {}", e)).await;
+                                        }
                                     }
-                                    Err(e) => {
-                                        tracing::error!("Failed to create GitHub PR: {}", e);
-                                        let _ = ctx.log(&format!("Failed to create GitHub PR: {}", e)).await;
+
+                                    let pr_title = format!(
+                                        "feat: [Dark Gravity] autonomous mission for issue #{}",
+                                        issue_number
+                                    );
+                                    let pr_desc = format!(
+                                        "Closes #{}\n\nAutomated delivery by Dark Gravity autonomous CA/CD factory.\nMission ID: `{}`",
+                                        issue_number, mission_id
+                                    );
+                                    match gh.create_pull_request(repo, &pr_title, &branch_name, "main", &pr_desc).await {
+                                        Ok(url) => {
+                                            delivered_url = Some(url.clone());
+                                            let final_msg = format!(
+                                                "🎉 **Dark Gravity Mission Delivered**\n\n- **Branch**: `{}`\n- **Pull Request**: [{}]({})\n- **Status**: Ready for Human Reviewer (Vertex 4)",
+                                                branch_name, url, url
+                                            );
+                                            post_mission_milestone(
+                                                &gl_client,
+                                                &gh_client,
+                                                &input,
+                                                "🚀 Delivery Completed",
+                                                &final_msg,
+                                            )
+                                            .await;
+                                        }
+                                        Err(e) => {
+                                            tracing::error!("Failed to create GitHub PR: {}", e);
+                                            let _ = ctx.log(&format!("Failed to create GitHub PR: {}", e)).await;
+                                        }
                                     }
                                 }
                             }
@@ -3240,6 +3523,50 @@ pub fn create_mission_workflow_with_clients(
         .add_task(&validation_task)
         .add_task(&review_task)
         .add_task(&delivery_task)
+}
+
+fn extract_delivery_artifacts(exec_out: &serde_json::Value) -> Vec<(String, String)> {
+    exec_out["artifacts"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|art| {
+                    Some((
+                        art["path"].as_str()?.to_string(),
+                        art["content"].as_str()?.to_string(),
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_real_code_artifact(path: &str) -> bool {
+    let p = path.trim().trim_start_matches("./");
+    !p.is_empty()
+        && !p.starts_with("evidence/missions/")
+        && !p.starts_with("openwiki/")
+        && !p.starts_with(".specify/")
+        && !p.eq_ignore_ascii_case("SECURITY.md")
+}
+
+fn is_docs_only_goal(goal: &str) -> bool {
+    let g = goal.to_lowercase();
+    let mentions_docs = g.contains("documentation")
+        || g.contains("readme")
+        || g.contains("openwiki")
+        || g.contains("docs only")
+        || g.contains("evidence only")
+        || g.contains("simulacro");
+    let mentions_code = g.contains("unit test")
+        || g.contains("src/")
+        || g.contains("fix ")
+        || g.contains("bug")
+        || g.contains("implement")
+        || g.contains("refactor")
+        || g.contains("endpoint")
+        || g.contains("handler");
+    mentions_docs && !mentions_code
 }
 
 #[cfg(test)]
@@ -3600,48 +3927,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
-}
-
-fn extract_delivery_artifacts(exec_out: &serde_json::Value) -> Vec<(String, String)> {
-    exec_out["artifacts"]
-        .as_array()
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|art| {
-                    Some((
-                        art["path"].as_str()?.to_string(),
-                        art["content"].as_str()?.to_string(),
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn is_real_code_artifact(path: &str) -> bool {
-    let p = path.trim().trim_start_matches("./");
-    !p.is_empty()
-        && !p.starts_with("evidence/missions/")
-        && !p.starts_with("openwiki/")
-        && !p.starts_with(".specify/")
-        && !p.eq_ignore_ascii_case("SECURITY.md")
-}
-
-fn is_docs_only_goal(goal: &str) -> bool {
-    let g = goal.to_lowercase();
-    let mentions_docs = g.contains("documentation")
-        || g.contains("readme")
-        || g.contains("openwiki")
-        || g.contains("docs only")
-        || g.contains("evidence only")
-        || g.contains("simulacro");
-    let mentions_code = g.contains("unit test")
-        || g.contains("src/")
-        || g.contains("fix ")
-        || g.contains("bug")
-        || g.contains("implement")
-        || g.contains("refactor")
-        || g.contains("endpoint")
-        || g.contains("handler");
-    mentions_docs && !mentions_code
 }

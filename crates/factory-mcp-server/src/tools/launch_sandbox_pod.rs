@@ -94,7 +94,7 @@ pub fn build_sandbox_job_spec_with_profile(
         custom_image
     } else if language == "rust" {
         std::env::var("SANDBOX_RUST_IMAGE")
-            .unwrap_or_else(|_| "docker.io/library/rust@sha256:9f841bbe9e7d8e37ceb96ed907265a3a0df7f44e3737d0b100e7907a679acb36".to_string())
+            .unwrap_or_else(|_| "docker.io/library/rust@sha256:cf9dd0ec73e75f827fe59123fff9dc65af1a1c8363c3c31ee8d7f8ad0b6a5fb2".to_string())
     } else {
         std::env::var("SANDBOX_PYTHON_IMAGE")
             .unwrap_or_else(|_| "docker.io/library/python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b".to_string())
@@ -257,6 +257,230 @@ impl LaunchSandboxPodTool {
     }
 }
 
+/// Builds an ephemeral ReadWriteOnce PVC spec for hydrating mission workspace and cache archives.
+pub fn build_workspace_pvc_spec(pvc_name: &str, namespace: &str) -> serde_json::Value {
+    let storage_class = std::env::var("SANDBOX_STORAGE_CLASS")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "microk8s-hostpath".to_string());
+    serde_json::json!({
+        "apiVersion": "v1",
+        "kind": "PersistentVolumeClaim",
+        "metadata": {
+            "name": pvc_name,
+            "namespace": namespace,
+            "labels": {
+                "app.kubernetes.io/part-of": "dark-gravity",
+                "app.kubernetes.io/component": "sandbox-workspace"
+            }
+        },
+        "spec": {
+            "accessModes": ["ReadWriteOnce"],
+            "storageClassName": storage_class,
+            "resources": {
+                "requests": {
+                    "storage": "10Gi"
+                }
+            }
+        }
+    })
+}
+
+/// Builds a gVisor hydrator Job (`network-mode: cache-hydrate`) that fetches ONLY presigned
+/// workspace/cache objects from MinIO over strict TLS, verifies SHA-256 checksums, and unpacks
+/// them onto the shared ephemeral PVC. No MinIO credentials are ever injected.
+pub fn build_hydrator_job_spec(
+    job_name: &str,
+    pvc_name: &str,
+    namespace: &str,
+    workspace: &crate::sandbox::SandboxWorkspaceSpec,
+) -> anyhow::Result<serde_json::Value> {
+    if job_name.trim().is_empty() || pvc_name.trim().is_empty() {
+        anyhow::bail!("Hydrator job_name and pvc_name must not be empty");
+    }
+    if namespace.trim().is_empty() || namespace == "default" {
+        anyhow::bail!("Hydrator Job must target an isolated sandbox namespace");
+    }
+    let hydrator_image = std::env::var("SANDBOX_HYDRATOR_IMAGE")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "docker.io/lgcorzo/dark-gravity-factory:latest".to_string());
+    let script = r#"
+set -eu
+echo "[hydrator] downloading mission workspace archive"
+curl --fail --silent --show-error --cacert /etc/minio-ca/ca.crt "$WORKSPACE_URL" -o /tmp/ws.tar.zst
+echo "${WORKSPACE_SHA256}  /tmp/ws.tar.zst" | sha256sum -c -
+rm -rf /workspace/repo
+mkdir -p /workspace/repo
+tar --zstd -xf /tmp/ws.tar.zst -C /workspace/repo
+rm -f /tmp/ws.tar.zst
+if [ -n "${CACHE_URL:-}" ] && [ -n "${CACHE_SHA256:-}" ]; then
+  echo "[hydrator] downloading warmed dependency cache archive"
+  curl --fail --silent --show-error --cacert /etc/minio-ca/ca.crt "$CACHE_URL" -o /tmp/cache.tar.zst
+  echo "${CACHE_SHA256}  /tmp/cache.tar.zst" | sha256sum -c -
+  rm -rf /workspace/cache
+  mkdir -p /workspace/cache
+  tar --zstd -xf /tmp/cache.tar.zst -C /workspace/cache
+  rm -f /tmp/cache.tar.zst
+fi
+chmod -R a+rwX /workspace
+echo "[hydrator] hydration complete"
+"#;
+
+    Ok(serde_json::json!({
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": job_name,
+            "namespace": namespace,
+            "labels": {
+                "darkgravity.io/sandbox-profile": "compilation-sandbox",
+                "app.kubernetes.io/component": "sandbox-hydrator"
+            }
+        },
+        "spec": {
+            "ttlSecondsAfterFinished": 300,
+            "activeDeadlineSeconds": 300,
+            "backoffLimit": 0,
+            "template": {
+                "metadata": {
+                    "labels": {
+                        "job-name": job_name,
+                        "app.kubernetes.io/component": "sandbox-workload",
+                        "app.kubernetes.io/part-of": "dark-gravity",
+                        "darkgravity.io/sandbox-profile": "compilation-sandbox",
+                        "darkgravity.io/network-mode": "cache-hydrate"
+                    }
+                },
+                "spec": {
+                    "runtimeClassName": "gvisor",
+                    "restartPolicy": "Never",
+                    "automountServiceAccountToken": false,
+                    "securityContext": {
+                        "runAsNonRoot": true,
+                        "runAsUser": 65534,
+                        "runAsGroup": 65534,
+                        "fsGroup": 65534,
+                        "seccompProfile": {
+                            "type": "RuntimeDefault"
+                        }
+                    },
+                    "volumes": [
+                        {
+                            "name": "sandbox-tmp",
+                            "emptyDir": { "sizeLimit": "4Gi" }
+                        },
+                        {
+                            "name": "sandbox-workspace",
+                            "persistentVolumeClaim": { "claimName": pvc_name }
+                        },
+                        {
+                            "name": "minio-ca",
+                            "configMap": { "name": "factory-minio-ca" }
+                        }
+                    ],
+                    "containers": [{
+                        "name": "hydrator",
+                        "image": hydrator_image,
+                        "command": ["/bin/sh", "-ec"],
+                        "args": [script],
+                        "env": [
+                            { "name": "WORKSPACE_URL", "value": workspace.workspace_url },
+                            { "name": "WORKSPACE_SHA256", "value": workspace.workspace_sha256 },
+                            { "name": "CACHE_URL", "value": workspace.cache_url.clone().unwrap_or_default() },
+                            { "name": "CACHE_SHA256", "value": workspace.cache_sha256.clone().unwrap_or_default() }
+                        ],
+                        "securityContext": {
+                            "allowPrivilegeEscalation": false,
+                            "readOnlyRootFilesystem": true,
+                            "capabilities": { "drop": ["ALL"] }
+                        },
+                        "volumeMounts": [
+                            { "name": "sandbox-tmp", "mountPath": "/tmp" },
+                            { "name": "sandbox-workspace", "mountPath": "/workspace" },
+                            { "name": "minio-ca", "mountPath": "/etc/minio-ca", "readOnly": true }
+                        ],
+                        "resources": {
+                            "requests": {
+                                "memory": "256Mi",
+                                "cpu": "200m",
+                                "ephemeral-storage": "256Mi"
+                            },
+                            "limits": {
+                                "memory": "2Gi",
+                                "cpu": "1000m",
+                                "ephemeral-storage": "5Gi"
+                            }
+                        }
+                    }]
+                }
+            }
+        }
+    }))
+}
+
+/// Builds an air-gapped (`network-mode: offline`) gVisor Job mounted on the hydrated workspace PVC.
+pub fn build_offline_workspace_job_spec(
+    job_name: &str,
+    pvc_name: &str,
+    cmd: &str,
+    require_gvisor: bool,
+    namespace: &str,
+    language: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let wrapped_cmd = match language {
+        "rust" => format!(
+            "export HOME=/tmp; export CARGO_HOME=/workspace/cache/cargo-home; export CARGO_NET_OFFLINE=true; export CARGO_BUILD_JOBS=2; if [ -d /workspace/cache/cargo-target ]; then export CARGO_TARGET_DIR=/workspace/cache/cargo-target; else export CARGO_TARGET_DIR=/tmp/cargo-target; fi; cd /workspace/repo && {}",
+            cmd
+        ),
+        "python" => format!(
+            "export HOME=/tmp; export PYTHONDONTWRITEBYTECODE=1; if [ -d /workspace/cache/venv ]; then export VIRTUAL_ENV=/workspace/cache/venv; export PATH=/workspace/cache/venv/bin:/usr/local/bin:/usr/bin:/bin; fi; export PYTHONPATH=/workspace/repo/src:${{PYTHONPATH:-}}; cd /workspace/repo && {}",
+            cmd
+        ),
+        _ => format!("export HOME=/tmp; cd /workspace/repo && {}", cmd),
+    };
+
+    let mut spec = build_sandbox_job_spec_with_profile(
+        job_name,
+        &wrapped_cmd,
+        require_gvisor,
+        namespace,
+        language,
+        SandboxProfile::CompilationSandbox,
+    )?;
+    // Enforce offline network mode regardless of environment variable overrides.
+    spec["spec"]["template"]["metadata"]["labels"]["darkgravity.io/network-mode"] =
+        serde_json::json!("offline");
+    spec["spec"]["template"]["spec"]["securityContext"]["fsGroup"] = serde_json::json!(65534);
+    if let Some(vols) = spec["spec"]["template"]["spec"]["volumes"].as_array_mut() {
+        vols.push(serde_json::json!({
+            "name": "sandbox-workspace",
+            "persistentVolumeClaim": { "claimName": pvc_name }
+        }));
+    }
+    if let Some(mounts) =
+        spec["spec"]["template"]["spec"]["containers"][0]["volumeMounts"].as_array_mut()
+    {
+        mounts.push(serde_json::json!({
+            "name": "sandbox-workspace",
+            "mountPath": "/workspace"
+        }));
+    }
+    if language == "rust" {
+        spec["spec"]["template"]["spec"]["containers"][0]["env"] = serde_json::json!([
+            { "name": "CARGO_NET_OFFLINE", "value": "true" },
+            { "name": "CARGO_HOME", "value": "/workspace/cache/cargo-home" },
+            { "name": "CARGO_BUILD_JOBS", "value": "2" }
+        ]);
+    } else if language == "python" {
+        spec["spec"]["template"]["spec"]["containers"][0]["env"] = serde_json::json!([
+            { "name": "PYTHONDONTWRITEBYTECODE", "value": "1" },
+            { "name": "VIRTUAL_ENV", "value": "/workspace/cache/venv" }
+        ]);
+    }
+    Ok(spec)
+}
+
 impl Default for LaunchSandboxPodTool {
     fn default() -> Self {
         Self::new()
@@ -345,7 +569,12 @@ impl Tool for LaunchSandboxPodTool {
                 "task_id": {"type": "string"},
                 "task_description": {"type": "string"},
                 "code": {"type": "string"},
-                "language": {"type": "string", "enum": ["python", "rust"]}
+                "language": {"type": "string", "enum": ["python", "rust"]},
+                "workspace_url": {"type": "string"},
+                "workspace_sha256": {"type": "string"},
+                "cache_url": {"type": "string"},
+                "cache_sha256": {"type": "string"},
+                "cache_lang": {"type": "string"}
             },
             "required": ["code", "language"]
         })
@@ -374,22 +603,60 @@ impl Tool for LaunchSandboxPodTool {
         let namespace =
             std::env::var("SANDBOX_NAMESPACE").unwrap_or_else(|_| "factory-sandboxes".to_string());
 
-        let job_name = format!(
-            "sandbox-job-{}",
-            uuid::Uuid::new_v4()
-                .to_string()
-                .chars()
-                .take(8)
-                .collect::<String>()
-        );
+        let short_id: String = uuid::Uuid::new_v4().to_string().chars().take(8).collect();
+        let job_name = format!("sandbox-job-{}", short_id);
+
+        let workspace_spec = match (
+            params["workspace_url"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty()),
+            params["workspace_sha256"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(url), Some(sha)) => Some(crate::sandbox::SandboxWorkspaceSpec {
+                workspace_url: url.to_string(),
+                workspace_sha256: sha.to_string(),
+                cache_url: params["cache_url"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string),
+                cache_sha256: params["cache_sha256"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string),
+                cache_lang: params["cache_lang"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string),
+            }),
+            _ => None,
+        };
+
+        let pvc_name = workspace_spec
+            .as_ref()
+            .map(|_| format!("sandbox-ws-{}", short_id));
+        let hydrator_job_name = workspace_spec
+            .as_ref()
+            .map(|_| format!("sandbox-hydrate-{}", short_id));
 
         let cmd = if language == "rust" {
             format!("sh -c '{}'", code.replace('\'', "'\\''"))
         } else {
             format!("python3 -c '{}'", code.replace('\'', "'\\''"))
         };
-        let job_json =
-            build_sandbox_job_spec(&job_name, &cmd, require_gvisor, &namespace, language)?;
+        let job_json = if let Some(ref pvc) = pvc_name {
+            build_offline_workspace_job_spec(
+                &job_name,
+                pvc,
+                &cmd,
+                require_gvisor,
+                &namespace,
+                language,
+            )?
+        } else {
+            build_sandbox_job_spec(&job_name, &cmd, require_gvisor, &namespace, language)?
+        };
         let job: Job = serde_json::from_value(job_json)?;
 
         let client = Client::try_default().await.map_err(|e| {
@@ -426,9 +693,76 @@ impl Tool for LaunchSandboxPodTool {
         }
 
         let jobs: Api<Job> = Api::namespaced(client.clone(), &namespace);
+        let pvcs: Api<k8s_openapi::api::core::v1::PersistentVolumeClaim> =
+            Api::namespaced(client.clone(), &namespace);
+        let pods: Api<k8s_openapi::api::core::v1::Pod> =
+            Api::namespaced(client.clone(), &namespace);
 
-        // Create Job
-        jobs.create(&PostParams::default(), &job).await?;
+        // Optional Stage 0: Hydrate workspace + warmed dependency cache onto ephemeral PVC
+        if let (Some(ws), Some(pvc), Some(hjob_name)) = (
+            workspace_spec.as_ref(),
+            pvc_name.as_ref(),
+            hydrator_job_name.as_ref(),
+        ) {
+            let pvc_obj: k8s_openapi::api::core::v1::PersistentVolumeClaim =
+                serde_json::from_value(build_workspace_pvc_spec(pvc, &namespace))?;
+            pvcs.create(&PostParams::default(), &pvc_obj).await?;
+
+            let hjob_json = build_hydrator_job_spec(hjob_name, pvc, &namespace, ws)?;
+            let hjob: Job = serde_json::from_value(hjob_json)?;
+            if let Err(e) = jobs.create(&PostParams::default(), &hjob).await {
+                let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
+                return Err(e.into());
+            }
+
+            let mut hydrate_ok = false;
+            for _ in 0..300 {
+                sleep(Duration::from_secs(1)).await;
+                if let Ok(Some(j)) = jobs.get_opt(hjob_name).await {
+                    if let Some(status) = j.status {
+                        if status.succeeded.unwrap_or(0) > 0 {
+                            hydrate_ok = true;
+                            break;
+                        }
+                        if status.failed.unwrap_or(0) > 0 {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let mut hydrate_logs = String::new();
+            if !hydrate_ok {
+                let hlp = ListParams::default().labels(&format!("job-name={}", hjob_name));
+                if let Ok(plist) = pods.list(&hlp).await {
+                    if let Some(p) = plist.items.first() {
+                        if let Some(pname) = &p.metadata.name {
+                            hydrate_logs = pods
+                                .logs(pname, &kube::api::LogParams::default())
+                                .await
+                                .unwrap_or_default();
+                        }
+                    }
+                }
+            }
+            let _ = jobs.delete(hjob_name, &DeleteParams::background()).await;
+            if !hydrate_ok {
+                let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
+                anyhow::bail!(
+                    "Sandbox workspace hydration job '{}' failed or timed out. Logs:\n{}",
+                    hjob_name,
+                    hydrate_logs
+                );
+            }
+        }
+
+        // Create Test Job (cleanup PVC unconditionally even if creation fails)
+        if let Err(e) = jobs.create(&PostParams::default(), &job).await {
+            if let Some(ref pvc) = pvc_name {
+                let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
+            }
+            return Err(e.into());
+        }
 
         // Wait for Job completion
         let mut success = false;
@@ -455,8 +789,6 @@ impl Tool for LaunchSandboxPodTool {
         }
 
         // Fetch logs and extract truthful observed pod facts (separating requested spec from observed runtime status)
-        let pods: Api<k8s_openapi::api::core::v1::Pod> =
-            Api::namespaced(client.clone(), &namespace);
         let lp = ListParams::default().labels(&format!("job-name={}", job_name));
         let requested_image = job
             .spec
@@ -597,8 +929,11 @@ impl Tool for LaunchSandboxPodTool {
         observed_attestation.verified_checks =
             observed_attestation.evaluate_verification(Some(&job_name), 600);
 
-        // Cleanup job
+        // Cleanup job and ephemeral workspace PVC
         let _ = jobs.delete(&job_name, &DeleteParams::background()).await;
+        if let Some(ref pvc) = pvc_name {
+            let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
+        }
 
         let attestation_json = serde_json::to_string(&observed_attestation).unwrap_or_default();
 

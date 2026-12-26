@@ -278,9 +278,30 @@ pub struct ExecutionResult {
     pub attestation: Option<SandboxAttestation>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SandboxWorkspaceSpec {
+    pub workspace_url: String,
+    pub workspace_sha256: String,
+    #[serde(default)]
+    pub cache_url: Option<String>,
+    #[serde(default)]
+    pub cache_sha256: Option<String>,
+    #[serde(default)]
+    pub cache_lang: Option<String>,
+}
+
 #[async_trait]
 pub trait SandboxDriver: Send + Sync {
     async fn execute(&self, code: &str, language: &str) -> anyhow::Result<ExecutionResult>;
+
+    async fn execute_with_workspace(
+        &self,
+        code: &str,
+        language: &str,
+        _workspace: Option<&SandboxWorkspaceSpec>,
+    ) -> anyhow::Result<ExecutionResult> {
+        self.execute(code, language).await
+    }
 
     async fn execute_surgery(
         &self,
@@ -504,15 +525,39 @@ pub struct GvisorK8sDriver;
 #[async_trait]
 impl SandboxDriver for GvisorK8sDriver {
     async fn execute(&self, code: &str, language: &str) -> anyhow::Result<ExecutionResult> {
+        self.execute_with_workspace(code, language, None).await
+    }
+
+    async fn execute_with_workspace(
+        &self,
+        code: &str,
+        language: &str,
+        workspace: Option<&SandboxWorkspaceSpec>,
+    ) -> anyhow::Result<ExecutionResult> {
         use crate::tools::launch_sandbox_pod::LaunchSandboxPodTool;
         use crate::tools::Tool;
         use serde_json::json;
 
         let tool = LaunchSandboxPodTool::new();
-        let params = json!({
+        let mut params = json!({
             "code": code,
             "language": language
         });
+        if let Some(ws) = workspace {
+            if let Some(obj) = params.as_object_mut() {
+                obj.insert("workspace_url".to_string(), json!(ws.workspace_url));
+                obj.insert("workspace_sha256".to_string(), json!(ws.workspace_sha256));
+                if let Some(ref cu) = ws.cache_url {
+                    obj.insert("cache_url".to_string(), json!(cu));
+                }
+                if let Some(ref cs) = ws.cache_sha256 {
+                    obj.insert("cache_sha256".to_string(), json!(cs));
+                }
+                if let Some(ref cl) = ws.cache_lang {
+                    obj.insert("cache_lang".to_string(), json!(cl));
+                }
+            }
+        }
 
         let result = tool.call(params).await?;
 

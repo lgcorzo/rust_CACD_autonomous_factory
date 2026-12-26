@@ -4,7 +4,9 @@ use factory_infrastructure::McpClient;
 use factory_infrastructure::aethalgard::AethalgardClient;
 use factory_infrastructure::github::GithubClient;
 use factory_infrastructure::gitlab::GitlabClient;
+use factory_infrastructure::kafka::KafkaClient;
 use factory_infrastructure::r2r::R2rClient;
+use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -27,6 +29,7 @@ pub struct CommentControlService {
     _mcp_client: Arc<dyn McpClient>,
     rustant_agent: Arc<RustantAgent>,
     zeroclaw_agent: Arc<ZeroClawAgent>,
+    kafka_client: Option<Arc<dyn KafkaClient>>,
 }
 
 impl CommentControlService {
@@ -43,7 +46,13 @@ impl CommentControlService {
             _mcp_client: mcp_client.clone(),
             rustant_agent: Arc::new(RustantAgent::new(mcp_client.clone(), r2r_client)),
             zeroclaw_agent: Arc::new(ZeroClawAgent::new(mcp_client, aethalgard_client)),
+            kafka_client: None,
         }
+    }
+
+    pub fn with_kafka_client(mut self, kafka_client: Arc<dyn KafkaClient>) -> Self {
+        self.kafka_client = Some(kafka_client);
+        self
     }
 
     pub fn format_failure_report(error_message: &str, remediation_hints: &[&str]) -> String {
@@ -108,27 +117,117 @@ impl CommentControlService {
             }
             PRDirective::Refine { instruction } => {
                 let clean_instruction = instruction.replace('\r', "").replace('`', "'");
-                match self
-                    .zeroclaw_agent
-                    .execute_task(&mission_id, instruction, &[])
-                    .await
+                if event.source_platform == "github"
+                    && let Some(kafka) = &self.kafka_client
+                    && let Some(gh) = &self.github_client
                 {
-                    Ok(_) => (
-                        "refine".to_string(),
-                        format!(
-                            "⚡ **ZeroClaw (Dev)**: Applied localized code mutation in gVisor sandbox (<=30MiB RAM) for instruction: `{}`.",
-                            clean_instruction
-                        ),
-                    ),
-                    Err(err) => {
-                        exec_status = "failed".to_string();
-                        (
+                    match gh.list_active_pull_requests(&event.repository).await {
+                        Ok(prs) => {
+                            let head_ref = prs
+                                .into_iter()
+                                .find(|p| p.number == event.pr_number)
+                                .and_then(|p| p.head.and_then(|h| h.branch_ref));
+                            if let Some(target_branch) = head_ref {
+                                let refine_mission_id = format!(
+                                    "refine-{}-pr{}-{}",
+                                    event.repository.replace('/', "-"),
+                                    event.pr_number,
+                                    event.comment_id
+                                );
+                                let subject = factory_core::security::nhi::AgentSubject {
+                                    id: format!("nhi:refine:github:{}", event.pr_number),
+                                    roles: vec!["mission_initiator".to_string()],
+                                    allowed_namespaces: vec![
+                                        "agents".to_string(),
+                                        "production".to_string(),
+                                    ],
+                                    caller_skill: None,
+                                };
+                                let mut vc = factory_core::security::nhi::VerifiableCredential::new(
+                                    format!("vc:{}", refine_mission_id),
+                                    "did:factory:dark-gravity-euskadi".to_string(),
+                                    subject,
+                                );
+                                let mut csprng = OsRng;
+                                let signing_key = ed25519_dalek::SigningKey::generate(&mut csprng);
+                                let _ = vc.sign(&signing_key, "did:key:dark-gravity-poller-nhi#1");
+
+                                let payload = serde_json::json!({
+                                    "mission_id": refine_mission_id,
+                                    "goal": format!("Refine PR #{}: {}", event.pr_number, instruction),
+                                    "repository_path": event.repository,
+                                    "source_platform": event.source_platform,
+                                    "repository": event.repository,
+                                    "issue_number": event.pr_number,
+                                    "pr_number": event.pr_number,
+                                    "target_branch": target_branch,
+                                    "verifiable_credential": vc,
+                                });
+                                let bytes = serde_json::to_vec(&payload)?;
+                                match kafka.publish("mission-input", &refine_mission_id, &bytes).await {
+                                    Ok(()) => (
+                                        "refine".to_string(),
+                                        format!(
+                                            "⚡ **ZeroClaw (Dev)**: Queued refinement mission `{}` on branch `{}` for instruction: `{}`.",
+                                            refine_mission_id, target_branch, clean_instruction
+                                        ),
+                                    ),
+                                    Err(err) => {
+                                        exec_status = "failed".to_string();
+                                        (
+                                            "refine".to_string(),
+                                            Self::format_failure_report(
+                                                &err.to_string(),
+                                                &["Verify Kafka connectivity and retry `/refine`."],
+                                            ),
+                                        )
+                                    }
+                                }
+                            } else {
+                                exec_status = "failed".to_string();
+                                (
+                                    "refine".to_string(),
+                                    Self::format_failure_report(
+                                        &format!("Could not resolve head branch for PR #{}", event.pr_number),
+                                        &["Ensure the target PR is open and retry `/refine`."],
+                                    ),
+                                )
+                            }
+                        }
+                        Err(err) => {
+                            exec_status = "failed".to_string();
+                            (
+                                "refine".to_string(),
+                                Self::format_failure_report(
+                                    &err.to_string(),
+                                    &["Verify GitHub API connectivity and retry `/refine`."],
+                                ),
+                            )
+                        }
+                    }
+                } else {
+                    match self
+                        .zeroclaw_agent
+                        .execute_task(&mission_id, instruction, &[])
+                        .await
+                    {
+                        Ok(_) => (
                             "refine".to_string(),
-                            Self::format_failure_report(
-                                &err.to_string(),
-                                &["Ensure instruction passes SAST review and sandbox execution."],
+                            format!(
+                                "⚡ **ZeroClaw (Dev)**: Applied localized code mutation in gVisor sandbox (<=30MiB RAM) for instruction: `{}`.",
+                                clean_instruction
                             ),
-                        )
+                        ),
+                        Err(err) => {
+                            exec_status = "failed".to_string();
+                            (
+                                "refine".to_string(),
+                                Self::format_failure_report(
+                                    &err.to_string(),
+                                    &["Ensure instruction passes SAST review and sandbox execution."],
+                                ),
+                            )
+                        }
                     }
                 }
             }
@@ -367,5 +466,83 @@ mod tests {
         assert_eq!(output.status, "failed");
         assert!(output.response_body.contains("Dark Gravity Action Failed"));
         assert!(!output.response_body.contains("Clean"));
+    }
+
+    #[tokio::test]
+    async fn test_refine_directive_dispatches_kafka_mission_with_target_branch() {
+        use factory_infrastructure::github::{GithubPullRequest, GithubWorkflowBranchRef};
+        use factory_infrastructure::kafka::SimpleMockKafkaClient;
+
+        let mut mock_gh = MockGithubClient::new();
+        mock_gh
+            .expect_list_active_pull_requests()
+            .returning(|_repo| {
+                Ok(vec![GithubPullRequest {
+                    id: 1,
+                    number: 15,
+                    title: "feat: test".to_string(),
+                    body: None,
+                    html_url: "https://github.com/my-org/my-repo/pull/15".to_string(),
+                    state: "open".to_string(),
+                    updated_at: Some(Utc::now()),
+                    head: Some(GithubWorkflowBranchRef {
+                        branch_ref: Some("mission-my-org-my-repo-14".to_string()),
+                        sha: Some("deadbeef".to_string()),
+                    }),
+                }])
+            });
+        mock_gh
+            .expect_post_pull_request_comment()
+            .returning(|_repo, _pr, body| {
+                assert!(body.contains("Queued refinement mission"));
+                assert!(body.contains("mission-my-org-my-repo-14"));
+                Ok(GithubComment {
+                    id: 9999,
+                    body: body.to_string(),
+                    user: GithubUser {
+                        login: "dark-gravity-bot".to_string(),
+                    },
+                    html_url: "https://github.com/my-org/my-repo/pull/15#issuecomment-9999"
+                        .to_string(),
+                    updated_at: Some(Utc::now()),
+                    author_association: Some("COLLABORATOR".to_string()),
+                })
+            });
+
+        let kafka = Arc::new(SimpleMockKafkaClient::new("mock").unwrap());
+        let service = CommentControlService::new(
+            Some(Arc::new(mock_gh)),
+            None,
+            Arc::new(MockMcpClient::new()),
+            Arc::new(MockR2rClient::new()),
+            Arc::new(MockAethalgardClient::new()),
+        )
+        .with_kafka_client(kafka);
+
+        let input_refine = CommentControlInput {
+            event: PRCommentEvent {
+                source_platform: "github".to_string(),
+                repository: "my-org/my-repo".to_string(),
+                pr_number: 15,
+                comment_id: 77,
+                author: "alice".to_string(),
+                body: "@dark-gravity /refine Add Display test in src/lib.rs".to_string(),
+                directive: PRDirective::Refine {
+                    instruction: "Add Display test in src/lib.rs".to_string(),
+                },
+                updated_at: Utc::now(),
+                html_url: "https://github.com/my-org/my-repo/pull/15#77".to_string(),
+                thread_context: vec![],
+            },
+        };
+
+        let output = service.handle_directive(&input_refine).await.unwrap();
+        assert_eq!(output.status, "success");
+        assert!(output.comment_posted);
+        assert!(
+            output
+                .response_body
+                .contains("refine-my-org-my-repo-pr15-77")
+        );
     }
 }

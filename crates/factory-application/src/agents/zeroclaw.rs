@@ -448,7 +448,7 @@ impl ZeroClawAgent {
         sections.join("\n\n")
     }
 
-    async fn synthesize_code_with_llm(
+    pub async fn synthesize_code_with_llm(
         mission_id: &str,
         task: &factory_core::SddTaskItem,
         file_path: &str,
@@ -769,17 +769,28 @@ impl ZeroClawAgent {
         mission_id: &str,
         test_command: &str,
     ) -> anyhow::Result<Value> {
-        let max_retries = 3;
+        self.validate_mission_with_workspace(mission_id, test_command, None)
+            .await
+    }
+
+    pub async fn validate_mission_with_workspace(
+        &self,
+        mission_id: &str,
+        test_command: &str,
+        workspace_spec: Option<&Value>,
+    ) -> anyhow::Result<Value> {
+        let max_retries = if workspace_spec.is_some() { 1 } else { 3 };
         let mut attempt = 0;
 
         loop {
             attempt += 1;
             tracing::info!(
-                "[ZeroClawAgent:{}] Validating mission with tests: {} (Attempt {}/{})",
+                "[ZeroClawAgent:{}] Validating mission with tests: {} (Attempt {}/{}, workspace={})",
                 mission_id,
                 test_command,
                 attempt,
-                max_retries
+                max_retries,
+                workspace_spec.is_some()
             );
 
             let language = if test_command.contains("cargo") {
@@ -788,30 +799,39 @@ impl ZeroClawAgent {
                 "python"
             };
 
-            let result = self
-                .mcp_client
-                .call_tool_json(
-                    "run_tests",
-                    json!({
-                        "mission_id": mission_id,
-                        "command": test_command,
-                        "test_command": test_command,
-                        "language": language
-                    }),
-                )
-                .await;
+            let mut args = json!({
+                "mission_id": mission_id,
+                "command": test_command,
+                "test_command": test_command,
+                "language": language
+            });
+            if let Some(ws) = workspace_spec
+                && let Some(obj) = args.as_object_mut()
+                && let Some(ws_obj) = ws.as_object()
+            {
+                for (k, v) in ws_obj {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+
+            let result = self.mcp_client.call_tool_json("run_tests", args).await;
 
             match result {
                 Ok(val) => {
                     if val["is_error"].as_bool().unwrap_or(false) {
                         tracing::warn!("Validation failed on attempt {}", attempt);
+                        if workspace_spec.is_some() {
+                            return Ok(val);
+                        }
                     } else {
                         return Ok(val);
                     }
                 }
                 Err(e) => {
                     let err_str = e.to_string();
-                    if err_str.contains("Cargo.toml not found in sandbox workspace") {
+                    if err_str.contains("Cargo.toml not found in sandbox workspace")
+                        || workspace_spec.is_some()
+                    {
                         return Err(e);
                     }
                     tracing::warn!(

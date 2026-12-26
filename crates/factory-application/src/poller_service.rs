@@ -8,7 +8,16 @@ use factory_infrastructure::kafka::KafkaClient;
 use factory_infrastructure::semantica::SemanticaClient;
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::RwLock;
+
+type BreakerStateMap = Arc<RwLock<HashMap<String, (u32, Option<chrono::DateTime<chrono::Utc>>)>>>;
+
+const PROVIDER_POLL_TIMEOUT_SECS: u64 = 30;
+const BREAKER_FAILURE_THRESHOLD: u32 = 3;
+const BREAKER_COOLDOWN_SECS: i64 = 300;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct PollerCycleStats {
@@ -30,6 +39,8 @@ pub struct PollerDaemonService {
     remediation_service: Option<Arc<PipelineRemediationService>>,
     signing_key: SigningKey,
     key_id: String,
+    /// Per-target consecutive error circuit breaker: key -> (error_count, backoff_until)
+    breaker_state: BreakerStateMap,
 }
 
 impl PollerDaemonService {
@@ -50,6 +61,46 @@ impl PollerDaemonService {
             remediation_service: None,
             signing_key,
             key_id: "did:key:dark-gravity-poller-nhi#1".to_string(),
+            breaker_state: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    async fn is_circuit_open(&self, key: &str) -> bool {
+        let now = chrono::Utc::now();
+        let mut state = self.breaker_state.write().await;
+        if let Some((count, Some(until))) = state.get(key).copied() {
+            if now < until {
+                return true;
+            }
+            tracing::info!(
+                target = %key,
+                previous_errors = count,
+                "Poller circuit breaker half-open; retrying provider target"
+            );
+            state.insert(key.to_string(), (count, None));
+        }
+        false
+    }
+
+    async fn record_target_success(&self, key: &str) {
+        let mut state = self.breaker_state.write().await;
+        state.remove(key);
+    }
+
+    async fn record_target_failure(&self, key: &str, err: &str) {
+        let mut state = self.breaker_state.write().await;
+        let entry = state.entry(key.to_string()).or_insert((0, None));
+        entry.0 += 1;
+        if entry.0 >= BREAKER_FAILURE_THRESHOLD {
+            let until = chrono::Utc::now() + chrono::Duration::seconds(BREAKER_COOLDOWN_SECS);
+            entry.1 = Some(until);
+            tracing::warn!(
+                target = %key,
+                consecutive_errors = entry.0,
+                backoff_secs = BREAKER_COOLDOWN_SECS,
+                error = %err,
+                "Poller circuit breaker opened; backing off failing provider target"
+            );
         }
     }
 
@@ -65,18 +116,27 @@ impl PollerDaemonService {
         self
     }
 
-    /// Executes a single polling cycle across configured repositories.
+    /// Executes a single polling cycle across configured repositories with per-target
+    /// timeouts and consecutive-error circuit breaking so one failing provider cannot
+    /// block or stall the others.
     pub async fn poll_once(
         &self,
         github_repos: &[String],
         gitlab_projects: &[String],
     ) -> PollerCycleStats {
         let mut stats = PollerCycleStats::default();
+        let target_timeout = Duration::from_secs(PROVIDER_POLL_TIMEOUT_SECS);
 
-        // 1. GitHub Issues
+        // 1. GitHub Issues / PR Comments / Pipeline Runs (isolated per repo)
         for repo in github_repos {
-            match self.poller.poll_github_issues(repo).await {
-                Ok(issues) => {
+            let key = format!("github:{repo}");
+            if self.is_circuit_open(&key).await {
+                continue;
+            }
+            let mut repo_had_err = false;
+
+            match tokio::time::timeout(target_timeout, self.poller.poll_github_issues(repo)).await {
+                Ok(Ok(issues)) => {
                     for issue in issues {
                         if let Err(e) = self.ingest_issue(&issue).await {
                             stats
@@ -87,14 +147,28 @@ impl PollerDaemonService {
                         }
                     }
                 }
-                Err(e) => stats
-                    .errors
-                    .push(format!("GitHub issue poll error for {}: {}", repo, e)),
+                Ok(Err(e)) => {
+                    repo_had_err = true;
+                    let msg = format!("GitHub issue poll error for {}: {}", repo, e);
+                    self.record_target_failure(&key, &msg).await;
+                    stats.errors.push(msg);
+                }
+                Err(_) => {
+                    repo_had_err = true;
+                    let msg = format!(
+                        "GitHub issue poll timed out after {}s for {}",
+                        PROVIDER_POLL_TIMEOUT_SECS, repo
+                    );
+                    self.record_target_failure(&key, &msg).await;
+                    stats.errors.push(msg);
+                }
             }
 
             // GitHub PR Comments
-            match self.poller.poll_github_pr_comments(repo).await {
-                Ok(comments) => {
+            match tokio::time::timeout(target_timeout, self.poller.poll_github_pr_comments(repo))
+                .await
+            {
+                Ok(Ok(comments)) => {
                     for comment in comments {
                         if let Err(e) = self.process_comment_directive(&comment).await {
                             stats
@@ -105,15 +179,32 @@ impl PollerDaemonService {
                         }
                     }
                 }
-                Err(e) => stats
-                    .errors
-                    .push(format!("GitHub comment poll error for {}: {}", repo, e)),
+                Ok(Err(e)) => {
+                    repo_had_err = true;
+                    let msg = format!("GitHub comment poll error for {}: {}", repo, e);
+                    self.record_target_failure(&key, &msg).await;
+                    stats.errors.push(msg);
+                }
+                Err(_) => {
+                    repo_had_err = true;
+                    let msg = format!(
+                        "GitHub comment poll timed out after {}s for {}",
+                        PROVIDER_POLL_TIMEOUT_SECS, repo
+                    );
+                    self.record_target_failure(&key, &msg).await;
+                    stats.errors.push(msg);
+                }
             }
 
             // GitHub Pipeline Runs
             if let Some(remediation) = &self.remediation_service {
-                match self.poller.poll_github_pipeline_runs(repo).await {
-                    Ok(pipeline_events) => {
+                match tokio::time::timeout(
+                    target_timeout,
+                    self.poller.poll_github_pipeline_runs(repo),
+                )
+                .await
+                {
+                    Ok(Ok(pipeline_events)) => {
                         for event in pipeline_events {
                             tracing::info!(
                                 repo,
@@ -144,17 +235,41 @@ impl PollerDaemonService {
                             }
                         }
                     }
-                    Err(e) => stats
-                        .errors
-                        .push(format!("GitHub pipeline poll error for {}: {}", repo, e)),
+                    Ok(Err(e)) => {
+                        repo_had_err = true;
+                        let msg = format!("GitHub pipeline poll error for {}: {}", repo, e);
+                        self.record_target_failure(&key, &msg).await;
+                        stats.errors.push(msg);
+                    }
+                    Err(_) => {
+                        repo_had_err = true;
+                        let msg = format!(
+                            "GitHub pipeline poll timed out after {}s for {}",
+                            PROVIDER_POLL_TIMEOUT_SECS, repo
+                        );
+                        self.record_target_failure(&key, &msg).await;
+                        stats.errors.push(msg);
+                    }
                 }
+            }
+
+            if !repo_had_err {
+                self.record_target_success(&key).await;
             }
         }
 
-        // 2. GitLab Issues
+        // 2. GitLab Issues / MR Notes / Pipeline Runs (isolated per project)
         for project in gitlab_projects {
-            match self.poller.poll_gitlab_issues(project).await {
-                Ok(issues) => {
+            let key = format!("gitlab:{project}");
+            if self.is_circuit_open(&key).await {
+                continue;
+            }
+            let mut proj_had_err = false;
+
+            match tokio::time::timeout(target_timeout, self.poller.poll_gitlab_issues(project))
+                .await
+            {
+                Ok(Ok(issues)) => {
                     for issue in issues {
                         if let Err(e) = self.ingest_issue(&issue).await {
                             stats
@@ -165,33 +280,69 @@ impl PollerDaemonService {
                         }
                     }
                 }
-                Err(e) => stats
-                    .errors
-                    .push(format!("GitLab issue poll error for {}: {}", project, e)),
+                Ok(Err(e)) => {
+                    proj_had_err = true;
+                    let msg = format!("GitLab issue poll error for {}: {}", project, e);
+                    self.record_target_failure(&key, &msg).await;
+                    stats.errors.push(msg);
+                }
+                Err(_) => {
+                    proj_had_err = true;
+                    let msg = format!(
+                        "GitLab issue poll timed out after {}s for {}",
+                        PROVIDER_POLL_TIMEOUT_SECS, project
+                    );
+                    self.record_target_failure(&key, &msg).await;
+                    stats.errors.push(msg);
+                }
             }
 
-            // GitLab MR Notes
-            match self.poller.poll_gitlab_mr_notes(project).await {
-                Ok(notes) => {
-                    for note in notes {
-                        if let Err(e) = self.process_comment_directive(&note).await {
-                            stats
-                                .errors
-                                .push(format!("GitLab note error for {}: {}", project, e));
-                        } else {
-                            stats.directives_processed += 1;
+            if !proj_had_err {
+                // GitLab MR Notes
+                match tokio::time::timeout(
+                    target_timeout,
+                    self.poller.poll_gitlab_mr_notes(project),
+                )
+                .await
+                {
+                    Ok(Ok(notes)) => {
+                        for note in notes {
+                            if let Err(e) = self.process_comment_directive(&note).await {
+                                stats
+                                    .errors
+                                    .push(format!("GitLab note error for {}: {}", project, e));
+                            } else {
+                                stats.directives_processed += 1;
+                            }
                         }
                     }
+                    Ok(Err(e)) => {
+                        proj_had_err = true;
+                        let msg = format!("GitLab note poll error for {}: {}", project, e);
+                        self.record_target_failure(&key, &msg).await;
+                        stats.errors.push(msg);
+                    }
+                    Err(_) => {
+                        proj_had_err = true;
+                        let msg = format!(
+                            "GitLab note poll timed out after {}s for {}",
+                            PROVIDER_POLL_TIMEOUT_SECS, project
+                        );
+                        self.record_target_failure(&key, &msg).await;
+                        stats.errors.push(msg);
+                    }
                 }
-                Err(e) => stats
-                    .errors
-                    .push(format!("GitLab note poll error for {}: {}", project, e)),
             }
 
             // 3. GitLab Pipeline Runs
-            if let Some(remediation) = &self.remediation_service {
-                match self.poller.poll_gitlab_pipeline_runs(project).await {
-                    Ok(pipeline_events) => {
+            if !proj_had_err && let Some(remediation) = &self.remediation_service {
+                match tokio::time::timeout(
+                    target_timeout,
+                    self.poller.poll_gitlab_pipeline_runs(project),
+                )
+                .await
+                {
+                    Ok(Ok(pipeline_events)) => {
                         for event in pipeline_events {
                             tracing::info!(
                                 project,
@@ -222,10 +373,26 @@ impl PollerDaemonService {
                             }
                         }
                     }
-                    Err(e) => stats
-                        .errors
-                        .push(format!("GitLab pipeline poll error for {}: {}", project, e)),
+                    Ok(Err(e)) => {
+                        proj_had_err = true;
+                        let msg = format!("GitLab pipeline poll error for {}: {}", project, e);
+                        self.record_target_failure(&key, &msg).await;
+                        stats.errors.push(msg);
+                    }
+                    Err(_) => {
+                        proj_had_err = true;
+                        let msg = format!(
+                            "GitLab pipeline poll timed out after {}s for {}",
+                            PROVIDER_POLL_TIMEOUT_SECS, project
+                        );
+                        self.record_target_failure(&key, &msg).await;
+                        stats.errors.push(msg);
+                    }
                 }
+            }
+
+            if !proj_had_err {
+                self.record_target_success(&key).await;
             }
         }
 
@@ -420,5 +587,73 @@ mod tests {
         assert_eq!(stats.issues_ingested, 1);
         assert_eq!(stats.directives_processed, 1);
         assert!(stats.errors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_poller_gitlab_errors_do_not_block_github_and_open_circuit_breaker() {
+        use factory_infrastructure::gitlab::MockGitlabClient;
+
+        let mut mock_gh = MockGithubClient::new();
+        mock_gh
+            .expect_list_issues_updated_since()
+            .returning(|_repo, _lbl, _since| {
+                Ok(vec![GithubIssue {
+                    id: 1,
+                    number: 101,
+                    title: "Healthy GitHub Issue".to_string(),
+                    body: Some("Body".to_string()),
+                    html_url: "https://github.com/my-org/my-repo/issues/101".to_string(),
+                    updated_at: Some(Utc::now()),
+                }])
+            });
+        mock_gh
+            .expect_list_active_pull_requests()
+            .returning(|_repo| Ok(vec![]));
+        mock_gh
+            .expect_list_pull_request_comments()
+            .returning(|_repo, _num, _since| Ok(vec![]));
+
+        let mut mock_gl = MockGitlabClient::new();
+        mock_gl
+            .expect_list_issues_updated_since()
+            .times(3) // 3 cycles (fails on first label each cycle) -> trips circuit breaker after cycle 3
+            .returning(|_proj, _lbl, _since| anyhow::bail!("502 Bad Gateway"));
+
+        let gh_arc = Arc::new(mock_gh);
+        let gl_arc = Arc::new(mock_gl);
+        let cursor_store = Arc::new(InMemoryCursorStore::new());
+        let poller = Arc::new(GitPlatformPoller::new(
+            Some(gh_arc.clone()),
+            Some(gl_arc),
+            cursor_store,
+        ));
+        let daemon = PollerDaemonService::new(
+            poller,
+            Arc::new(SimpleMockKafkaClient::new("mock").unwrap()),
+            None,
+            Arc::new(CommentControlService::new(
+                Some(gh_arc),
+                None,
+                Arc::new(MockMcpClient::new()),
+                Arc::new(MockR2rClient::new()),
+                Arc::new(MockAethalgardClient::new()),
+            )),
+        );
+
+        let gh = vec!["my-org/my-repo".to_string()];
+        let gl = vec!["lgcorzo-lab/flaky".to_string()];
+
+        // Cycles 1..=3 hit GitLab errors (threshold=3 opens circuit breaker on cycle 3),
+        // while GitHub continues unaffected on cycle 1 (and deduplicates on 2-4).
+        let s1 = daemon.poll_once(&gh, &gl).await;
+        assert_eq!(s1.issues_ingested, 1);
+        assert_eq!(s1.errors.len(), 1);
+        let s2 = daemon.poll_once(&gh, &gl).await;
+        assert_eq!(s2.errors.len(), 1);
+        let s3 = daemon.poll_once(&gh, &gl).await;
+        assert_eq!(s3.errors.len(), 1);
+        // Cycle 4 skips flaky GitLab target due to open circuit breaker!
+        let s4 = daemon.poll_once(&gh, &gl).await;
+        assert!(s4.errors.is_empty());
     }
 }

@@ -301,9 +301,25 @@ async fn main() -> anyhow::Result<()> {
                     None
                 };
 
+            let mut cursor_backend = "in_memory";
             let cursor_store: Arc<dyn factory_infrastructure::CursorStore> = if !db_url.is_empty() {
-                Arc::new(PostgresCursorStore::new(db_url))
+                let pg_store = Arc::new(PostgresCursorStore::new(db_url));
+                match pg_store.connect_and_init().await {
+                    Ok(_) => {
+                        cursor_backend = "postgres";
+                        tracing::info!("PostgresCursorStore connected and schema verified");
+                    }
+                    Err(e) => {
+                        cursor_backend = "postgres_fallback_in_memory";
+                        tracing::error!(
+                            error = %e,
+                            "PostgresCursorStore failed to connect at startup; falling back to in-memory cursor store"
+                        );
+                    }
+                }
+                pg_store
             } else {
+                tracing::warn!("DATABASE_URL is unset; poller using InMemoryCursorStore");
                 Arc::new(InMemoryCursorStore::new())
             };
 
@@ -341,13 +357,16 @@ async fn main() -> anyhow::Result<()> {
                 None
             };
 
-            let comment_service = Arc::new(CommentControlService::new(
-                gh_client.clone(),
-                gl_client.clone(),
-                mcp_client.clone(),
-                r2r_client,
-                aethalgard_client,
-            ));
+            let comment_service = Arc::new(
+                CommentControlService::new(
+                    gh_client.clone(),
+                    gl_client.clone(),
+                    mcp_client.clone(),
+                    r2r_client,
+                    aethalgard_client,
+                )
+                .with_kafka_client(kafka_client.clone()),
+            );
 
             let remediation_service = Arc::new(
                 PipelineRemediationService::new(
@@ -387,7 +406,11 @@ async fn main() -> anyhow::Result<()> {
                 std::collections::HashMap::new();
 
             let cycle_timeout = std::time::Duration::from_secs(120);
+            let stage5_timeout = std::time::Duration::from_secs(45);
+            let mut cycle_count: u64 = 0;
             loop {
+                cycle_count += 1;
+                let cycle_start = std::time::Instant::now();
                 let stats = match tokio::time::timeout(
                     cycle_timeout,
                     daemon.poll_once(&gh_repos_list, &gl_projects_list),
@@ -397,6 +420,8 @@ async fn main() -> anyhow::Result<()> {
                     Ok(s) => s,
                     Err(_) => {
                         tracing::error!(
+                            cycle = cycle_count,
+                            cursor_backend = cursor_backend,
                             "Poller cycle watchdog timed out after {}s; continuing to next interval",
                             cycle_timeout.as_secs()
                         );
@@ -404,19 +429,18 @@ async fn main() -> anyhow::Result<()> {
                         continue;
                     }
                 };
-                if stats.issues_ingested > 0
-                    || stats.directives_processed > 0
-                    || stats.pipelines_remediated > 0
-                    || stats.pipelines_escalated > 0
-                {
-                    tracing::info!(
-                        "Poll cycle: {} issues ingested, {} directives processed, {} pipelines remediated, {} pipelines escalated",
-                        stats.issues_ingested,
-                        stats.directives_processed,
-                        stats.pipelines_remediated,
-                        stats.pipelines_escalated
-                    );
-                }
+                let error_count = stats.errors.len();
+                tracing::info!(
+                    cycle = cycle_count,
+                    duration_ms = cycle_start.elapsed().as_millis() as u64,
+                    cursor_backend = cursor_backend,
+                    issues_ingested = stats.issues_ingested,
+                    directives_processed = stats.directives_processed,
+                    pipelines_remediated = stats.pipelines_remediated,
+                    pipelines_escalated = stats.pipelines_escalated,
+                    error_count = error_count,
+                    "Poller cycle heartbeat"
+                );
                 if !stats.errors.is_empty() {
                     for err in stats.errors {
                         tracing::warn!("Poller cycle warning: {}", err);
@@ -427,22 +451,41 @@ async fn main() -> anyhow::Result<()> {
                 #[allow(clippy::collapsible_if)]
                 if let Some(gh) = gh_client.as_ref() {
                     for repo in &gh_repos_list {
-                        if let Ok(sha) = gh.get_branch_head_sha(repo, "main").await {
-                            if should_index_sha(&mut indexed_main_shas, repo, &sha) {
+                        let mcp_c = mcp_client.clone();
+                        let gh_c = gh.clone();
+                        let repo_s = repo.clone();
+                        let res = tokio::time::timeout(stage5_timeout, async move {
+                            let sha = gh_c.get_branch_head_sha(&repo_s, "main").await.ok()?;
+                            Some((sha, gh_c, mcp_c, repo_s))
+                        })
+                        .await;
+                        let Ok(Some((sha, gh_c, mcp_c, repo_s))) = res else {
+                            if res.is_err() {
+                                tracing::warn!(
+                                    repo = %repo,
+                                    "Stage 5 get_branch_head_sha timed out after {}s",
+                                    stage5_timeout.as_secs()
+                                );
+                            }
+                            continue;
+                        };
+                        if should_index_sha(&mut indexed_main_shas, repo, &sha) {
+                            let sha_c = sha.clone();
+                            let stage5_res = tokio::time::timeout(stage5_timeout, async move {
                                 let tree_paths =
-                                    gh.list_repo_tree(repo, &sha).await.unwrap_or_default();
-                                let wiki_home = gh
-                                    .get_file_content(repo, "openwiki/Home.md", &sha)
+                                    gh_c.list_repo_tree(&repo_s, &sha_c).await.unwrap_or_default();
+                                let wiki_home = gh_c
+                                    .get_file_content(&repo_s, "openwiki/Home.md", &sha_c)
                                     .await
                                     .ok()
                                     .flatten();
-                                let wiki_ast = gh
-                                    .get_file_content(repo, "openwiki/AST_Architecture.md", &sha)
+                                let wiki_ast = gh_c
+                                    .get_file_content(&repo_s, "openwiki/AST_Architecture.md", &sha_c)
                                     .await
                                     .ok()
                                     .flatten();
-                                let readme = gh
-                                    .get_file_content(repo, "README.md", &sha)
+                                let readme = gh_c
+                                    .get_file_content(&repo_s, "README.md", &sha_c)
                                     .await
                                     .ok()
                                     .flatten()
@@ -450,10 +493,10 @@ async fn main() -> anyhow::Result<()> {
 
                                 let mut sections = vec![format!(
                                     "---\nrepository: \"{}\"\nbranch: \"main\"\ncommit_sha: \"{}\"\nverified: \"true\"\ntype: \"codebase_snapshot\"\n---\n\n# Post-Merge Approved AST & Documentation Snapshot\n\nRepository `{}` advanced `main` to `{}` ({} files tracked).\n",
-                                    repo,
-                                    sha,
-                                    repo,
-                                    sha,
+                                    repo_s,
+                                    sha_c,
+                                    repo_s,
+                                    sha_c,
                                     tree_paths.len()
                                 )];
 
@@ -486,38 +529,49 @@ async fn main() -> anyhow::Result<()> {
 
                                 let payload = serde_json::json!({
                                     "content": sections.join("\n"),
-                                    "collection_name": repo.replace('/', "-"),
+                                    "collection_name": repo_s.replace('/', "-"),
                                     "run_with_orchestration": true,
                                     "metadata": {
-                                        "repository": repo,
+                                        "repository": repo_s,
                                         "branch": "main",
-                                        "commit_sha": sha,
+                                        "commit_sha": sha_c,
                                         "verified": "true",
                                         "type": "codebase_snapshot"
                                     }
                                 });
-                                match mcp_client.call_tool_json("index_code", payload).await {
-                                    Ok(res) => tracing::info!(
-                                        "Post-merge index_code succeeded for {}@{}: {:?}",
+                                mcp_c.call_tool_json("index_code", payload).await
+                            })
+                            .await;
+                            match stage5_res {
+                                Ok(Ok(res)) => tracing::info!(
+                                    "Post-merge index_code succeeded for {}@{}: {:?}",
+                                    repo,
+                                    sha,
+                                    res
+                                ),
+                                Ok(Err(e)) => {
+                                    tracing::warn!(
+                                        "Post-merge index_code failed for {}@{}: {}",
                                         repo,
                                         sha,
-                                        res
-                                    ),
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            "Post-merge index_code failed for {}@{}: {}",
-                                            repo,
-                                            sha,
-                                            e
-                                        );
-                                        indexed_main_shas.remove(repo);
-                                    }
+                                        e
+                                    );
+                                    indexed_main_shas.remove(repo);
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        "Post-merge index_code timed out after {}s for {}@{}",
+                                        stage5_timeout.as_secs(),
+                                        repo,
+                                        sha
+                                    );
+                                    indexed_main_shas.remove(repo);
                                 }
                             }
                         }
                     }
                 }
-                tokio::time::sleep(tokio::time::Duration::from_secs(interval_secs)).await;
+                tokio::time::sleep(std::time::Duration::from_secs(interval_secs)).await;
             }
         }
         Commands::VerifyOsr {

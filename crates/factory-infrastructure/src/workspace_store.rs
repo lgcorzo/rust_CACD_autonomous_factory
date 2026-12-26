@@ -123,6 +123,51 @@ impl WorkspaceStore {
         Ok(key)
     }
 
+    pub async fn put_mission_workspace_with_sha(
+        &self,
+        mission_id: &str,
+        archive: Vec<u8>,
+    ) -> anyhow::Result<(String, String)> {
+        let key = WorkspaceKeyLayout::mission_workspace(mission_id);
+        let digest = sha256_hex(&archive);
+        self.storage.put_object(&self.bucket, &key, archive).await?;
+        Ok((key, digest))
+    }
+
+    pub async fn presign_mission_workspace(
+        &self,
+        mission_id: &str,
+        expires_secs: u64,
+    ) -> anyhow::Result<String> {
+        let key = WorkspaceKeyLayout::mission_workspace(mission_id);
+        self.storage
+            .presign_get_object(&self.bucket, &key, expires_secs)
+            .await
+    }
+
+    pub async fn presign_dependency_cache(
+        &self,
+        lang: &str,
+        repo_hash: &str,
+        expires_secs: u64,
+    ) -> anyhow::Result<Option<(String, String)>> {
+        let key = WorkspaceKeyLayout::dependency_cache(lang, repo_hash);
+        let sha_key = WorkspaceKeyLayout::dependency_cache_sha(lang, repo_hash);
+        if !self.has_object(&key).await? || !self.has_object(&sha_key).await? {
+            return Ok(None);
+        }
+        let expected_bytes = self.storage.get_object(&self.bucket, &sha_key).await?;
+        let expected_sha = String::from_utf8(expected_bytes)?.trim().to_string();
+        if expected_sha.is_empty() {
+            return Ok(None);
+        }
+        let url = self
+            .storage
+            .presign_get_object(&self.bucket, &key, expires_secs)
+            .await?;
+        Ok(Some((url, expected_sha)))
+    }
+
     pub async fn get_mission_workspace(&self, mission_id: &str) -> anyhow::Result<Vec<u8>> {
         let key = WorkspaceKeyLayout::mission_workspace(mission_id);
         self.storage.get_object(&self.bucket, &key).await

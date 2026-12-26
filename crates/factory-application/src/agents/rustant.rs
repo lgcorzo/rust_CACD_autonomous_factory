@@ -209,7 +209,19 @@ impl RustantAgent {
                 || goal.to_lowercase().contains("swarm mode")
                 || goal.to_lowercase().contains("parallel lanes");
             let extracted_code_files = Self::extract_target_files_from_goal(goal);
-            sdd_tasks = if !extracted_code_files.is_empty() {
+            sdd_tasks = if enable_swarm_lanes && extracted_code_files.len() >= 2 {
+                extracted_code_files
+                    .into_iter()
+                    .enumerate()
+                    .map(|(idx, file)| factory_core::SddTaskItem {
+                        id: format!("T{:03}", idx + 1),
+                        description: format!("[P] {} (target: `{}`)", goal, file),
+                        is_parallel: true,
+                        dependencies: vec![],
+                        target_files: vec![file],
+                    })
+                    .collect()
+            } else if !extracted_code_files.is_empty() {
                 vec![factory_core::SddTaskItem {
                     id: "T001".to_string(),
                     description: goal.to_string(),

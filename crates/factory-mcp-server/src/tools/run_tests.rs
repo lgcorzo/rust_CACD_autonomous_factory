@@ -135,7 +135,12 @@ impl Tool for RunTestsTool {
                 "test_command": {"type": "string"},
                 "command": {"type": "string"},
                 "mission_id": {"type": "string"},
-                "language": {"type": "string", "enum": ["python", "rust", "node", "go"]}
+                "language": {"type": "string", "enum": ["python", "rust", "node", "go"]},
+                "workspace_url": {"type": "string"},
+                "workspace_sha256": {"type": "string"},
+                "cache_url": {"type": "string"},
+                "cache_sha256": {"type": "string"},
+                "cache_lang": {"type": "string"}
             }
         })
     }
@@ -209,7 +214,38 @@ impl Tool for RunTestsTool {
             (build_driver_snippet(&exe, &args), "python")
         };
 
-        let report = match self.driver.execute(&snippet, driver_lang).await {
+        let workspace_spec = match (
+            params["workspace_url"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty()),
+            params["workspace_sha256"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty()),
+        ) {
+            (Some(url), Some(sha)) => Some(crate::sandbox::SandboxWorkspaceSpec {
+                workspace_url: url.to_string(),
+                workspace_sha256: sha.to_string(),
+                cache_url: params["cache_url"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string),
+                cache_sha256: params["cache_sha256"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string),
+                cache_lang: params["cache_lang"]
+                    .as_str()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string),
+            }),
+            _ => None,
+        };
+
+        let report = match self
+            .driver
+            .execute_with_workspace(&snippet, driver_lang, workspace_spec.as_ref())
+            .await
+        {
             Ok(exec_res) => {
                 let exit_code = exec_res.exit_code;
                 let is_missing_runner = exit_code == Some(127)

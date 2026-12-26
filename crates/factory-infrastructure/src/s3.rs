@@ -146,6 +146,25 @@ impl S3Storage for AwsS3Storage {
             .collect();
         Ok(keys)
     }
+
+    async fn presign_get_object(
+        &self,
+        bucket: &str,
+        key: &str,
+        expires_secs: u64,
+    ) -> anyhow::Result<String> {
+        let presign_cfg = aws_sdk_s3::presigning::PresigningConfig::expires_in(
+            std::time::Duration::from_secs(expires_secs),
+        )?;
+        let presigned = self
+            .client
+            .get_object()
+            .bucket(bucket)
+            .key(key)
+            .presigned(presign_cfg)
+            .await?;
+        Ok(presigned.uri().to_string())
+    }
 }
 
 #[cfg(test)]

@@ -9,6 +9,14 @@ pub trait S3Storage: Send + Sync {
         bucket: &str,
         prefix: Option<String>,
     ) -> anyhow::Result<Vec<String>>;
+    async fn presign_get_object(
+        &self,
+        _bucket: &str,
+        _key: &str,
+        _expires_secs: u64,
+    ) -> anyhow::Result<String> {
+        anyhow::bail!("presign_get_object is not implemented for this S3Storage backend")
+    }
 }
 
 pub mod aethalgard;

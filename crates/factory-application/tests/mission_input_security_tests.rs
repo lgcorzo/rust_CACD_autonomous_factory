@@ -9,6 +9,8 @@ fn test_mission_input_serialization_must_not_contain_bearer_tokens() {
         source_platform: Some("github".to_string()),
         repository: Some("org/repo-a".to_string()),
         issue_number: Some(42),
+        target_branch: None,
+        pr_number: None,
         credential_ref: None,
         verifiable_credential: None,
     };

@@ -59,10 +59,15 @@ pub struct HttpSemanticaClient {
 
 impl HttpSemanticaClient {
     pub fn new(endpoint: String, nhi_identity: Option<String>) -> Self {
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             endpoint,
             nhi_identity,
-            client: reqwest::Client::new(),
+            client,
         }
     }
 
