@@ -1250,6 +1250,9 @@ pub fn create_mission_workflow_with_clients(
     let mission_fetch_cache: Arc<
         tokio::sync::RwLock<std::collections::HashMap<String, serde_json::Value>>,
     > = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
+    let mission_plan_cache: Arc<
+        tokio::sync::RwLock<std::collections::HashMap<String, serde_json::Value>>,
+    > = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
     let mission_exec_cache: Arc<
         tokio::sync::RwLock<std::collections::HashMap<String, serde_json::Value>>,
     > = Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new()));
@@ -1505,6 +1508,7 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_plan = gl_client.clone();
     let gh_client_plan = gh_client.clone();
     let stop_store_plan = shared_stop_store.clone();
+    let mission_plan_cache_plan = mission_plan_cache.clone();
     let plan_task = hatchet
         .task("rustant-plan", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
@@ -1513,6 +1517,7 @@ pub fn create_mission_workflow_with_clients(
             let gl_client = gl_client_plan.clone();
             let gh_client = gh_client_plan.clone();
             let stop_store = stop_store_plan.clone();
+            let mission_plan_cache = mission_plan_cache_plan.clone();
             let mission_id = input
                 .mission_id
                 .clone()
@@ -1607,6 +1612,10 @@ pub fn create_mission_workflow_with_clients(
                 )
                 .await;
 
+                mission_plan_cache
+                    .write()
+                    .await
+                    .insert(mission_id.clone(), plan.clone());
                 Ok(plan)
             })
         })
@@ -1623,6 +1632,7 @@ pub fn create_mission_workflow_with_clients(
     let gh_client_code = gh_client.clone();
     let mission_artifacts_code = mission_artifacts.clone();
     let mission_fetch_cache_code = mission_fetch_cache.clone();
+    let mission_plan_cache_code = mission_plan_cache.clone();
     let mission_exec_cache_code = mission_exec_cache.clone();
     let ws_cell_code = workspace_store_cell.clone();
     let code_task = hatchet
@@ -1634,6 +1644,7 @@ pub fn create_mission_workflow_with_clients(
             let gh_client = gh_client_code.clone();
             let mission_artifacts = mission_artifacts_code.clone();
             let mission_fetch_cache = mission_fetch_cache_code.clone();
+            let mission_plan_cache = mission_plan_cache_code.clone();
             let mission_exec_cache = mission_exec_cache_code.clone();
             let ws_cell = ws_cell_code.clone();
             let mission_id = input
@@ -1693,16 +1704,11 @@ pub fn create_mission_workflow_with_clients(
                     .publish_thought(&mission_id, "Starting coding phase...", "zeroclaw")
                     .await?;
 
-                // 1. Resolve SDD tasks from parent planning task output or local specs
-                let mut sdd_tasks = Vec::new();
-                if let Ok(parent_val) = ctx.parent_output("rustant-plan").await {
-                    let sdd_plan_res = parent_val
-                        .get("sdd_plan")
-                        .and_then(|plan_obj| serde_json::from_value::<SddMissionPlan>(plan_obj.clone()).ok());
-                    if let Some(sdd_plan) = sdd_plan_res {
-                        sdd_tasks = sdd_plan.tasks;
-                    }
-                }
+                // 1. Resolve SDD tasks from parent planning task output, in-process cache, or local specs
+                let parent_plan = ctx.parent_output("rustant-plan").await.ok();
+                let cached_plan = mission_plan_cache.read().await.get(&mission_id).cloned();
+                let mut sdd_tasks =
+                    resolve_sdd_tasks_from_plan_output(parent_plan.as_ref(), cached_plan.as_ref());
 
                 if sdd_tasks.is_empty() {
                     // Fall back to reading latest tasks.md if available
@@ -2282,6 +2288,7 @@ pub fn create_mission_workflow_with_clients(
     let kafka_client_synth = kafka_client.clone();
     let gl_client_synth = gl_client.clone();
     let gh_client_synth = gh_client.clone();
+    let mission_exec_cache_synth = mission_exec_cache.clone();
     let synthesize_task = hatchet
         .task("fan-in-synthesize", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_synth.clone();
@@ -2289,16 +2296,22 @@ pub fn create_mission_workflow_with_clients(
             let kafka_client = kafka_client_synth.clone();
             let gl_client = gl_client_synth.clone();
             let gh_client = gh_client_synth.clone();
+            let mission_exec_cache = mission_exec_cache_synth.clone();
             let mission_id = input
                 .mission_id
                 .clone()
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
 
             Box::pin(async move {
-                let code_out = ctx
-                    .parent_output("zeroclaw-execute")
-                    .await
-                    .unwrap_or_else(|_| serde_json::json!({}));
+                let code_out = match ctx.parent_output("zeroclaw-execute").await {
+                    Ok(v) if v.get("swarm_mode").is_some() || v.get("artifacts").is_some() => v,
+                    _ => mission_exec_cache
+                        .read()
+                        .await
+                        .get(&mission_id)
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!({})),
+                };
                 let swarm_mode = code_out["swarm_mode"].as_bool().unwrap_or(false);
                 let lane_outputs: Vec<LaneBranchInput> = code_out
                     .get("lane_outputs")
@@ -3094,6 +3107,7 @@ pub fn create_mission_workflow_with_clients(
     let gh_client_deliv = gh_client.clone();
     let mission_artifacts_deliv = mission_artifacts.clone();
     let mission_fetch_cache_deliv = mission_fetch_cache.clone();
+    let mission_plan_cache_deliv = mission_plan_cache.clone();
     let mission_exec_cache_deliv = mission_exec_cache.clone();
     let mission_review_cache_deliv = mission_review_cache.clone();
     let ws_cell_deliv = workspace_store_cell.clone();
@@ -3105,6 +3119,7 @@ pub fn create_mission_workflow_with_clients(
             let gh_client = gh_client_deliv.clone();
             let mission_artifacts = mission_artifacts_deliv.clone();
             let mission_fetch_cache = mission_fetch_cache_deliv.clone();
+            let mission_plan_cache = mission_plan_cache_deliv.clone();
             let mission_exec_cache = mission_exec_cache_deliv.clone();
             let mission_review_cache = mission_review_cache_deliv.clone();
             let ws_cell = ws_cell_deliv.clone();
@@ -3478,6 +3493,7 @@ pub fn create_mission_workflow_with_clients(
                     });
 
                     mission_fetch_cache.write().await.remove(&mission_id);
+                    mission_plan_cache.write().await.remove(&mission_id);
                     mission_exec_cache.write().await.remove(&mission_id);
                     let _ = std::fs::remove_dir_all(mission_root_dir(&mission_id));
                     Ok(MissionOutput {
@@ -3575,6 +3591,22 @@ fn is_docs_only_goal(goal: &str) -> bool {
         || g.contains("endpoint")
         || g.contains("handler");
     mentions_docs && !mentions_code
+}
+
+fn resolve_sdd_tasks_from_plan_output(
+    parent_out: Option<&serde_json::Value>,
+    cached_plan: Option<&serde_json::Value>,
+) -> Vec<SddTaskItem> {
+    for candidate in [parent_out, cached_plan].into_iter().flatten() {
+        if let Some(sdd_plan) = candidate
+            .get("sdd_plan")
+            .and_then(|plan_obj| serde_json::from_value::<SddMissionPlan>(plan_obj.clone()).ok())
+            && !sdd_plan.tasks.is_empty()
+        {
+            return sdd_plan.tasks;
+        }
+    }
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -3934,5 +3966,41 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn test_resolve_sdd_tasks_from_plan_output_uses_cache_fallback() {
+        let cached = serde_json::json!({
+            "sdd_plan": {
+                "mission_id": "m-swarm",
+                "spec_version": "1.0.0",
+                "total_tasks": 2,
+                "tasks": [
+                    {
+                        "id": "T001",
+                        "description": "[P] Test A",
+                        "is_parallel": true,
+                        "dependencies": [],
+                        "target_files": ["src/a.rs"]
+                    },
+                    {
+                        "id": "T002",
+                        "description": "[P] Test B",
+                        "is_parallel": true,
+                        "dependencies": [],
+                        "target_files": ["src/b.rs"]
+                    }
+                ]
+            }
+        });
+        let tasks_none = resolve_sdd_tasks_from_plan_output(None, Some(&cached));
+        assert_eq!(tasks_none.len(), 2);
+        assert!(tasks_none.iter().all(|t| t.is_parallel));
+
+        let empty_parent = serde_json::json!({});
+        let tasks_empty = resolve_sdd_tasks_from_plan_output(Some(&empty_parent), Some(&cached));
+        assert_eq!(tasks_empty.len(), 2);
+        assert_eq!(tasks_empty[0].target_files, vec!["src/a.rs".to_string()]);
+        assert_eq!(tasks_empty[1].target_files, vec!["src/b.rs".to_string()]);
     }
 }
