@@ -836,7 +836,7 @@ impl GithubClient for HttpGithubClient {
             anyhow::bail!("GitHub get job log failed with status {}", status);
         }
 
-        let log_text = res.text().await?;
+        let log_text = crate::pipeline_classifier::strip_ansi_codes(&res.text().await?);
         // Truncate to the last 10KB (tail) so failure diagnostics are preserved
         let max_len = 10 * 1024;
         if log_text.len() > max_len {

@@ -12,6 +12,12 @@ use factory_core::{ErrorCategory, ErrorClassification};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
+/// Strip ANSI/VT100 terminal escape sequences (e.g. `CARGO_TERM_COLOR=always`) from CI logs.
+pub fn strip_ansi_codes(input: &str) -> String {
+    let re = Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").unwrap();
+    re.replace_all(input, "").into_owned()
+}
+
 /// Trait for classifying pipeline error logs into structured categories.
 pub trait PipelineClassifier: Send + Sync {
     /// Classify an error log string into an [`ErrorClassification`].
@@ -148,6 +154,8 @@ impl RegexPipelineClassifier {
 
 impl PipelineClassifier for RegexPipelineClassifier {
     fn classify(&self, error_log: &str) -> ErrorClassification {
+        let clean_log = strip_ansi_codes(error_log);
+        let error_log = clean_log.as_str();
         for rule in &self.rules {
             if rule.pattern.is_match(error_log) {
                 let (file_path, line_number) = Self::extract_file_line(error_log);
@@ -311,5 +319,18 @@ Warning: RUSTSEC-2026-0001
         let log3 = "error[E0308]: mismatched types\n  --> src/lib.rs:5:1";
         let r3 = classifier().classify(log3);
         assert_ne!(r1.error_fingerprint, r3.error_fingerprint);
+    }
+
+    #[test]
+    fn test_classify_rust_compile_error_with_ansi_colors() {
+        let ansi_log = "2026-12-26T14:10:18.9729814Z \x1b[1m\x1b[91merror[E0308]\x1b[0m\x1b[1m: mismatched types\x1b[0m\n2026-12-26T14:10:18.9752754Z    \x1b[1m\x1b[94m-->\x1b[0m src/infrastructure/tools/jira.rs:160:42";
+        let result = classifier().classify(ansi_log);
+        assert_eq!(result.category, ErrorCategory::CodeCompilation);
+        assert!(result.is_remediable);
+        assert_eq!(
+            result.file_path.as_deref(),
+            Some("src/infrastructure/tools/jira.rs")
+        );
+        assert_eq!(result.line_number, Some(160));
     }
 }
