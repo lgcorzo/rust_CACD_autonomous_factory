@@ -5,6 +5,12 @@ use chrono::Utc;
 use factory_core::{PRCommentEvent, PRDirective, PolledIssueEvent, PollerSyncCursor};
 use std::sync::Arc;
 
+const POLLER_LOOKBACK_SECS: i64 = 120;
+
+fn cursor_since_with_lookback(cursor: Option<&PollerSyncCursor>) -> Option<chrono::DateTime<Utc>> {
+    cursor.map(|c| c.last_polled_at - chrono::Duration::seconds(POLLER_LOOKBACK_SECS))
+}
+
 pub struct GitPlatformPoller {
     github_client: Option<Arc<dyn GithubClient>>,
     gitlab_client: Option<Arc<dyn GitlabClient>>,
@@ -101,7 +107,7 @@ impl GitPlatformPoller {
 
         let cursor_key = format!("github:{}:issues", repo);
         let cursor = self.cursor_store.get_cursor(&cursor_key).await?;
-        let since = cursor.as_ref().map(|c| c.last_polled_at);
+        let since = cursor_since_with_lookback(cursor.as_ref());
 
         let mut all_events = Vec::new();
 
@@ -224,7 +230,7 @@ impl GitPlatformPoller {
 
         let cursor_key = format!("github:{}:pr_comments", repo);
         let cursor = self.cursor_store.get_cursor(&cursor_key).await?;
-        let since = cursor.as_ref().map(|c| c.last_polled_at);
+        let since = cursor_since_with_lookback(cursor.as_ref());
 
         let active_prs = client.list_active_pull_requests(repo).await?;
         let mut comment_events = Vec::new();
@@ -319,7 +325,7 @@ impl GitPlatformPoller {
 
         let cursor_key = format!("gitlab:{}:issues", project_id);
         let cursor = self.cursor_store.get_cursor(&cursor_key).await?;
-        let since = cursor.as_ref().map(|c| c.last_polled_at);
+        let since = cursor_since_with_lookback(cursor.as_ref());
 
         let mut all_events = Vec::new();
 
@@ -385,7 +391,7 @@ impl GitPlatformPoller {
 
         let cursor_key = format!("gitlab:{}:mr_notes", project_id);
         let cursor = self.cursor_store.get_cursor(&cursor_key).await?;
-        let since = cursor.as_ref().map(|c| c.last_polled_at);
+        let since = cursor_since_with_lookback(cursor.as_ref());
 
         let mrs = client.list_active_merge_requests(project_id).await?;
         let mut note_events = Vec::new();
@@ -1582,5 +1588,61 @@ mod tests {
 
         let retry = poller.poll_github_issues("my-org/my-repo").await.unwrap();
         assert_eq!(retry.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_github_poller_applies_lookback_window_and_deduplicates() {
+        let t0 = Utc::now();
+        let expected_since = t0 - chrono::Duration::seconds(POLLER_LOOKBACK_SECS);
+        let cursor_store = Arc::new(InMemoryCursorStore::new());
+        let cursor_key = "github:my-org/my-repo:issues".to_string();
+        cursor_store
+            .save_cursor(&PollerSyncCursor {
+                source_key: cursor_key.clone(),
+                last_polled_at: t0,
+                last_processed_id: 1001,
+                processed_hashes: vec![],
+            })
+            .await
+            .unwrap();
+        cursor_store
+            .mark_event_processed(&cursor_key, "issue:my-org/my-repo:1001:10")
+            .await
+            .unwrap();
+
+        let mut mock_gh = MockGithubClient::new();
+        mock_gh
+            .expect_list_issues_updated_since()
+            .withf(move |_repo, _label, since| *since == Some(expected_since))
+            .returning(|_repo, _label, _since| {
+                Ok(vec![
+                    GithubIssue {
+                        id: 1001,
+                        number: 10,
+                        title: "already processed".to_string(),
+                        body: None,
+                        html_url: "https://github.com/my-org/my-repo/issues/10".to_string(),
+                        updated_at: Some(Utc::now()),
+                    },
+                    GithubIssue {
+                        id: 1002,
+                        number: 11,
+                        title: "visible in overlap window".to_string(),
+                        body: None,
+                        html_url: "https://github.com/my-org/my-repo/issues/11".to_string(),
+                        updated_at: Some(Utc::now()),
+                    },
+                ])
+            });
+        mock_gh
+            .expect_list_pull_request_comments()
+            .returning(|_repo, _issue, _since| Ok(vec![]));
+
+        let poller = GitPlatformPoller::new(Some(Arc::new(mock_gh)), None, cursor_store)
+            .with_labels(vec!["autonomous-mission".to_string()]);
+
+        let events = poller.poll_github_issues("my-org/my-repo").await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].issue_number, 11);
     }
 }
