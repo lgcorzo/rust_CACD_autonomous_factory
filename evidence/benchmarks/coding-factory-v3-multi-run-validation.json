@@ -1,0 +1,505 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-2026-017",
+  "title": "Coding Factory v3 Hardening, Live Bug-Fix Campaign & Multi-Run Validation (N=11)",
+  "generated_at": "2026-12-26T23:03:46Z",
+  "date_utc": "2026-12-26",
+  "campaign_window_utc": {
+    "start": "2026-12-26T11:00:00Z",
+    "end": "2026-12-26T23:03:46Z"
+  },
+  "factory_image_sha": "de2127cd33be3bb9e39d94fcb605f61a8fdaee46",
+  "hardening_and_fix_prs": [
+    {
+      "pr": 946,
+      "commit_sha": "8da55122ef6a8f030533ab7e34f62e87255a25dc",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/946",
+      "kind": "hardening",
+      "summary": "PostgresCursorStore persistence, bounded HTTP timeouts and circuit breaker, 45s index_code timeout, heartbeats, presigned MinIO hydration into air-gapped gVisor PVCs, active TDD self-repair loop, Swarm [P] task splitting, /refine Kafka dispatch, and PipelineRemediationService Kafka payloads."
+    },
+    {
+      "pr": 947,
+      "commit_sha": "e7be141940a2442a071d04ead377b3a0f4d58793",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/947",
+      "kind": "live_bug_fix",
+      "summary": "Bug #1: Hydrator chmod on extracted subdirs only instead of mount root, clean hydration error classification, and fail-fast guard in zeroclaw-validate."
+    },
+    {
+      "pr": 948,
+      "commit_sha": "7353d3e6648baad0f10d5d0c34a8c46a2ccfc4e7",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/948",
+      "kind": "live_bug_fix",
+      "summary": "Bug #2: ZeroClawAgent::build_sandbox_code_payload wrapping prose SDD descriptions containing embedded Python/Rust snippets, plus 120s poller lookback window across issue/comment pollers."
+    },
+    {
+      "pr": 949,
+      "commit_sha": "d7d04b09b1d0e3937c51ae77a269c19499041a7e",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/949",
+      "kind": "live_bug_fix",
+      "summary": "Bug #3: In-process mission_plan_cache and fan-in mission_exec_cache fallbacks for hatchet-sdk parent_output lookups (unblocking Swarm [P]), 24h pipeline lookback window, and error-centered extract_relevant_error_log."
+    },
+    {
+      "pr": 950,
+      "commit_sha": "4fb697b9d1dc32ec97d7d5a2f7cd79d88b9cf188",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/950",
+      "kind": "live_bug_fix",
+      "summary": "Bug #4: strip_ansi_codes in pipeline_classifier.rs and github.rs::get_job_log so CARGO_TERM_COLOR=always escape sequences no longer mask error[E0308] classification."
+    },
+    {
+      "pr": 951,
+      "commit_sha": "de2127cd33be3bb9e39d94fcb605f61a8fdaee46",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/951",
+      "kind": "live_bug_fix",
+      "summary": "Bug #5: Restrict markdown code-fence stripping in launch_sandbox_pod::sanitize_executable_code to payloads starting with triple backticks so embedded CI log fences inside print(...) are never sliced out as raw Python, plus clean PR #N / line N formatting in pipeline_remediation.rs."
+    }
+  ],
+  "delivered_runs_n": 11,
+  "delivered_runs_breakdown": {
+    "distinct_merged_prs": 9,
+    "follow_up_same_pr_deliveries": 2,
+    "rust_runs": 9,
+    "python_runs": 2,
+    "first_attempt_gvisor_passes": 10,
+    "tdd_self_repair_passes": 1,
+    "all_merged_ci_green": true
+  },
+  "missions": [
+    {
+      "run_index": 1,
+      "id": "lgcorzo-fastapi-autogen-team-290",
+      "category": "p0_canary_tdd_self_repair_and_retry_4c",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 290,
+      "pr_number": 291,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/291",
+      "merged_sha": "32981ff3b739b471128b0df3fd65a60e0d646c8d",
+      "hatchet_run_id": "f6c77913-d367-4e9e-9802-57a813fc4f7b",
+      "offline_sandbox_command": "cargo test --offline -- --test-threads=1",
+      "offline_sandbox_attempts": 2,
+      "tdd_self_repair_triggered": true,
+      "attempt_1_job": "sandbox-job-02d63f76",
+      "attempt_1_exit_code": 101,
+      "attempt_2_job": "sandbox-job-9d854941",
+      "attempt_2_exit_code": 0,
+      "attempt_2_duration_ms": 76851,
+      "ast_slice_tokens": 139,
+      "lines_added": 177,
+      "lines_removed": 0,
+      "hitl_directive": "@dark-gravity /retry (comment 8092927808, eyes reaction, Postgres event verified)",
+      "ci_status": "5/5 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 2,
+      "id": "lgcorzo-fastapi-autogen-team-292",
+      "category": "mission_3a_multifile_rust",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 292,
+      "pr_number": 293,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/293",
+      "merged_sha": "89d9ca7be7546edef93272f626138ebe5dfa4144",
+      "target_files": [
+        "src/application/dtos.rs",
+        "src/interface/http/handlers.rs",
+        "src/interface/http/routes.rs"
+      ],
+      "offline_sandbox_command": "cargo test --offline -- --test-threads=1",
+      "offline_sandbox_attempts": 1,
+      "tdd_self_repair_triggered": false,
+      "attempt_1_job": "sandbox-job-64456ff1",
+      "attempt_1_exit_code": 0,
+      "attempt_1_duration_ms": 100299,
+      "lines_added": 46,
+      "lines_removed": 2,
+      "ci_status": "5/5 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 3,
+      "id": "lgcorzo-mlops-python-package-492",
+      "category": "mission_3b_polyglot_python_pytest",
+      "repo": "lgcorzo/mlops-python-package",
+      "language": "python",
+      "issue_number": 492,
+      "pr_number": 493,
+      "pr_url": "https://github.com/lgcorzo/mlops-python-package/pull/493",
+      "merged_sha": "0d5d6698bc29d7504d019c10e50df370295ac830",
+      "target_files": [
+        "src/regression_model_template/utils/swarm_metrics.py",
+        "tests/utils/test_swarm_metrics.py"
+      ],
+      "offline_sandbox_command": "pytest",
+      "tests_passed": 111,
+      "offline_sandbox_attempts": 1,
+      "attempt_1_job": "sandbox-job-ac6235e0",
+      "attempt_1_exit_code": 0,
+      "attempt_1_duration_ms": 638242,
+      "lines_added": 57,
+      "lines_removed": 1,
+      "ci_status": "5/5 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 4,
+      "id": "lgcorzo-fastapi-autogen-team-294",
+      "category": "mission_3c_pre_swarm_fix_rust",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 294,
+      "pr_number": 295,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/295",
+      "merged_sha": "d7b5e2b2fcf56f2fc9ef6f4100206ccb3407e1df",
+      "hatchet_run_id": "60f9a17f-b9b3-4c47-8aad-30af5836da74",
+      "swarm_mode": false,
+      "note": "Exposed missing mission_plan_cache fallback for ctx.parent_output; resolved in PR #949.",
+      "target_files": [
+        "src/infrastructure/tools/search.rs",
+        "src/infrastructure/tools/r2r.rs"
+      ],
+      "offline_sandbox_command": "cargo test --offline -- --test-threads=1",
+      "offline_sandbox_attempts": 1,
+      "attempt_1_job": "sandbox-job-1a8540fc",
+      "attempt_1_exit_code": 0,
+      "attempt_1_duration_ms": 177799,
+      "lines_added": 77,
+      "lines_removed": 0,
+      "ci_status": "5/5 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 5,
+      "id": "lgcorzo-fastapi-autogen-team-296",
+      "category": "p1_4_seed_jira_rust",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 296,
+      "pr_number": 297,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/297",
+      "commit_sha": "6449520194fdc8e6547e453438dbcf2d36a6fd64",
+      "merged_sha": "58220ca187b9f4c5c9861c578b9d1ddd1322c3e9",
+      "target_files": [
+        "src/infrastructure/tools/jira.rs"
+      ],
+      "offline_sandbox_command": "cargo test --offline -- --test-threads=1",
+      "offline_sandbox_attempts": 1,
+      "attempt_1_job": "sandbox-job-2d8cf185",
+      "attempt_1_exit_code": 0,
+      "attempt_1_duration_ms": 180600,
+      "ci_status": "5/5 success (kept open for Tests 4A & 4B)",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 6,
+      "id": "refine-lgcorzo-fastapi-autogen-team-pr297-8094826225",
+      "category": "p1_4a_hitl_refine_same_pr_branch",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 296,
+      "pr_number": 297,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/297",
+      "commit_sha": "68a6f59af42c44fd78aa29a79af1a7ada6d5004b",
+      "merged_sha": "58220ca187b9f4c5c9861c578b9d1ddd1322c3e9",
+      "hatchet_run_id": "6b493ec1-23ed-4ba0-9498-82718365ca35",
+      "same_pr_branch": true,
+      "hitl_directive": "@dark-gravity /refine (comment 8094826225, eyes reaction, zero duplicate PRs)",
+      "target_files": [
+        "src/infrastructure/tools/jira.rs"
+      ],
+      "offline_sandbox_command": "cargo test --offline -- --test-threads=1",
+      "offline_sandbox_attempts": 1,
+      "lines_added": 9,
+      "lines_removed": 0,
+      "ci_status": "4/4 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 7,
+      "id": "remediation-lgcorzo-fastapi-autogen-team-51959083310",
+      "category": "p1_4b_ci_auto_remediation_e0308",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 296,
+      "pr_number": 297,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/297",
+      "trigger_failed_ci_run_id": 51959083310,
+      "trigger_fault_commit": "580955fea00abee047412f0f01f41306f7d52974",
+      "commit_sha": "9da60a60811f56f104f97a266f90d5fe027602c6",
+      "merged_sha": "58220ca187b9f4c5c9861c578b9d1ddd1322c3e9",
+      "hatchet_run_id": "c938fd36-edac-4450-a0dd-98bd5785c769",
+      "same_pr_branch": true,
+      "ast_slice_tokens": 384,
+      "target_files": [
+        "src/infrastructure/tools/jira.rs"
+      ],
+      "offline_sandbox_command": "cargo test --offline -- --test-threads=1",
+      "offline_sandbox_attempts": 1,
+      "attempt_1_job": "sandbox-job-c315abb4",
+      "attempt_1_exit_code": 0,
+      "attempt_1_duration_ms": 97700,
+      "tests_passed": 29,
+      "ci_status": "4/4 success (flipped from checks FAILURE to SUCCESS; PR #297 final net diff +41 lines incl. evidence doc)",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 8,
+      "id": "lgcorzo-fastapi-autogen-team-298",
+      "category": "mission_3c_v2_true_parallel_swarm",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 298,
+      "pr_number": 299,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/299",
+      "merged_sha": "fd97b20d36deeb2769879190320473f629748dac",
+      "hatchet_run_id": "442e312a-8b54-41c4-9cbb-a5b687678f46",
+      "swarm_mode": true,
+      "peak_parallel_lanes": 2,
+      "ast_slice_tokens_by_file": {
+        "src/infrastructure/tools/confluence.rs": 306,
+        "src/interface/http/validation.rs": 326
+      },
+      "target_files": [
+        "src/infrastructure/tools/confluence.rs",
+        "src/interface/http/validation.rs"
+      ],
+      "offline_sandbox_command": "cargo test --offline -- --test-threads=1",
+      "offline_sandbox_attempts": 1,
+      "attempt_1_job": "sandbox-job-49588833",
+      "attempt_1_exit_code": 0,
+      "attempt_1_duration_ms": 104305,
+      "lines_added": 67,
+      "lines_removed": 0,
+      "ci_status": "5/5 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 9,
+      "id": "lgcorzo-fastapi-autogen-team-301",
+      "category": "p2_5b_concurrent_chaos_pod_kill_survivor",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 301,
+      "pr_number": 302,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/302",
+      "merged_sha": "25c781cc9e4e54dd18130ac794402d36b626a111",
+      "hatchet_run_id": "bc811224-7650-4fb5-b718-fc993b91329f",
+      "chaos_drill": "Survived mid-zeroclaw-execute deletion of factory-worker pod at 15:27:30Z; replacement pod ready in 40s and rescheduled automatically.",
+      "target_files": [
+        "src/application/dtos.rs"
+      ],
+      "offline_sandbox_command": "cargo test --offline",
+      "tests_passed": 33,
+      "offline_sandbox_attempts": 1,
+      "lines_added": 83,
+      "lines_removed": 0,
+      "ci_status": "5/5 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 10,
+      "id": "lgcorzo-fastapi-autogen-team-300",
+      "category": "p2_5a_concurrent_retry_after_chaos_handoff",
+      "repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 300,
+      "pr_number": 303,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/303",
+      "merged_sha": "11bbacf374ef5b381eab46a9ad8f5f1c22426e0f",
+      "initial_chaos_outcome": "delivery_blocked_no_code_changes_cross_pod_parent_output_not_found",
+      "recovered_via": "@dark-gravity /retry",
+      "target_files": [
+        "src/infrastructure/telemetry.rs"
+      ],
+      "offline_sandbox_command": "cargo test --offline -- --test-threads=1",
+      "offline_sandbox_attempts": 1,
+      "attempt_1_exit_code": 0,
+      "attempt_1_duration_ms": 149087,
+      "lines_added": 61,
+      "lines_removed": 8,
+      "ci_status": "5/5 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    },
+    {
+      "run_index": 11,
+      "id": "lgcorzo-mlops-python-package-494",
+      "category": "p2_5c_concurrent_retry_python_xdist",
+      "repo": "lgcorzo/mlops-python-package",
+      "language": "python",
+      "issue_number": 494,
+      "pr_number": 495,
+      "pr_url": "https://github.com/lgcorzo/mlops-python-package/pull/495",
+      "merged_sha": "3075934cc356e3be91fbb4b8f2a5750019373544",
+      "initial_chaos_outcome": "delivery_blocked_no_code_changes_cross_pod_parent_output_not_found",
+      "orphaned_pvc_from_killed_rpc": "sandbox-ws-5c03d92c (manually deleted after documenting; Jobs TTL expired after 300s)",
+      "recovered_via": "@dark-gravity /retry",
+      "target_files": [
+        "src/regression_model_template/utils/swarm_checksums.py",
+        "tests/utils/test_swarm_checksums.py"
+      ],
+      "offline_sandbox_command": "pytest -n 2 tests/",
+      "offline_sandbox_attempts": 1,
+      "attempt_1_job": "sandbox-job-89edf165",
+      "attempt_1_exit_code": 0,
+      "attempt_1_duration_ms": 411290,
+      "speedup_vs_run_3_pct": 35.6,
+      "lines_added": 51,
+      "lines_removed": 1,
+      "ci_status": "5/5 success",
+      "leaked_sandbox_resources": 0,
+      "host_runtime_handler_observed": null
+    }
+  ],
+  "minio_ast_integrity": {
+    "lgcorzo/fastapi-autogen-team": {
+      "latest_json_sha256": "06d08db120b4731a6072fa634c0bb00fd058844cf1ccd441651fa3149213ca6c",
+      "archive_key": "repos/lgcorzo/fastapi-autogen-team/ast/fd97b20d36deeb2769879190320473f629748dac.deepwiki.json.zst",
+      "zst_sha256": "a3081554304b61a207dee670d5efddc4c9f9ed63af4bdb98b3f1b45ee79dff44",
+      "zst_sha256_matches_latest": true,
+      "zst_integrity_ok": true,
+      "zst_bytes": 12919,
+      "decompressed_bytes": 95704,
+      "file_count": 48,
+      "symbol_count": 213,
+      "edge_count": 108
+    },
+    "lgcorzo/mlops-python-package": {
+      "latest_json_sha256": "40b87dbcf1ca5c599602f1951eb24dd5e1eb80f22490181d26c8c693599989ea",
+      "archive_key": "repos/lgcorzo/mlops-python-package/ast/0d5d6698bc29d7504d019c10e50df370295ac830.deepwiki.json.zst",
+      "zst_sha256": "2b1745c164806ff5c079e342e5638fa81b6f0a27179eb13046d7b3e8343afc2c",
+      "zst_sha256_matches_latest": true,
+      "zst_integrity_ok": true,
+      "zst_bytes": 29820,
+      "decompressed_bytes": 202405,
+      "file_count": 87,
+      "symbol_count": 455,
+      "edge_count": 113
+    }
+  },
+  "aud010_sanctioned_probe": {
+    "runtime_class": "gvisor",
+    "runtime_class_handler": "runsc",
+    "host_kernel": "7.0.0-56-generic",
+    "runsc_version": "release-20261222.0 (spec 1.2.1)",
+    "probe_pod": "aud010-sanctioned-probe-2d87d",
+    "probe_profile": "micro-sandbox (30Mi/250m/100Mi/ttl=60, offline, non-root UID 65534, readOnlyRootFilesystem, seccomp RuntimeDefault, drop ALL)",
+    "probe_container_id": "containerd://4f0f943dc48374cfc101cd769da10a186a5ddc21248c45c5b1caaf9ff9aa55c9",
+    "probe_exit_code": 0,
+    "probe_uname": "4.19.0-gvisor #1 SMP Sun Jan 10 15:06:54 PST 2016 x86_64 GNU/Linux",
+    "vap_policy_observed": "dg-sandbox-bounds-jobs",
+    "host_runtime_handler_observed": null,
+    "fr008_ctrl02_status": "TESTED"
+  },
+  "keda_burst_observation": {
+    "scaled_object": "factory-worker-scaledobject (min=1, max=6, pollingInterval=30s, lagThreshold=1)",
+    "simultaneous_burst_size": 3,
+    "observed_active": false,
+    "observed_replicas": 1,
+    "observed_target": "0/1 (avg)",
+    "explanation": "Kafka consumer lag cleared in <30s before KEDA polling tick fired."
+  },
+  "postgres_kpis": {
+    "window_start_utc": "2026-12-26T11:00:00Z",
+    "factory_poller_processed_events": {
+      "pipeline": 97,
+      "issue": 9,
+      "issue_retry": 4,
+      "comment": 1,
+      "total": 111
+    },
+    "hatchet_workflow_runs": {
+      "darkgravitymission_dev_lgcorzo": {
+        "completed": 13,
+        "completed_avg_sec": 271.1,
+        "failed": 6,
+        "failed_avg_sec": 505.6
+      },
+      "shared_instance_r2r_completed": {
+        "r2r_graph_clustering": 50,
+        "r2r_graph_community_summarization": 50,
+        "r2r_graph_deduplication": 25,
+        "r2r_graph_extraction": 25,
+        "r2r_ingest_files": 25,
+        "total": 175
+      }
+    },
+    "litellm_spend_logs_shared_proxy": {
+      "scope_note": "Shared cluster-wide LiteLLM proxy database; totals include both Factory missions and concurrent R2R GraphRAG indexing calls during the campaign window.",
+      "calls": 1592,
+      "prompt_tokens": 16767055,
+      "completion_tokens": 2319175,
+      "total_tokens": 19086230,
+      "spend_usd": 0.0,
+      "first_call": "2026-12-26T11:02:34.680Z",
+      "last_call": "2026-12-26T23:02:08.010Z",
+      "by_model": [
+        {
+          "model": "openai/gemini-3.8-flash-low",
+          "status": "success",
+          "calls": 1574,
+          "prompt_tokens": 16686916,
+          "completion_tokens": 2316013,
+          "total_tokens": 19002929
+        },
+        {
+          "model": "ollama/gemma4:31b-cloud",
+          "status": "failure",
+          "calls": 8,
+          "prompt_tokens": 5513,
+          "completion_tokens": 0,
+          "total_tokens": 5513
+        },
+        {
+          "model": "nvidia_nim/z-ai/glm-5.3-flash",
+          "status": "success",
+          "calls": 5,
+          "prompt_tokens": 14383,
+          "completion_tokens": 2188,
+          "total_tokens": 16571
+        },
+        {
+          "model": "openai/@cf/openai/gpt-oss-120b",
+          "status": "success",
+          "calls": 3,
+          "prompt_tokens": 34665,
+          "completion_tokens": 663,
+          "total_tokens": 35328
+        },
+        {
+          "model": "ollama_chat/qwen2.5:7b",
+          "status": "success",
+          "calls": 2,
+          "prompt_tokens": 25578,
+          "completion_tokens": 311,
+          "total_tokens": 25889
+        }
+      ]
+    }
+  },
+  "reproducible_commands": {
+    "validate_json": "python3 -m json.tool evidence/benchmarks/coding-factory-v3-multi-run-validation.json > /dev/null",
+    "unit_tests_sandbox_fence_and_remediation": "cargo test -p factory-mcp-server sanitize_executable_code && cargo test -p factory-application pipeline_remediation",
+    "unit_tests_classifier_ansi": "cargo test -p factory-application classify_rust_compile_error_with_ansi_colors",
+    "query_poller_events": "kubectl -n storage exec mlflow-db-1 -- psql -U postgres -d factory_poller -c \"SELECT COUNT(*), left(event_hash, position(':' in event_hash)-1) AS prefix FROM dark_gravity_processed_events GROUP BY 2 ORDER BY 1 DESC;\"",
+    "query_hatchet_runs": "kubectl -n storage exec mlflow-db-1 -- psql -U postgres -d hatchet -c \"SELECT w.name, r.readable_status, r.kind, count(*), round(avg(EXTRACT(EPOCH FROM (r.finished_at - r.inserted_at)))::numeric, 1) AS avg_sec FROM v1_runs_olap r JOIN \\\"Workflow\\\" w ON w.id = r.workflow_id WHERE r.inserted_at >= '2026-12-26 11:00:00+00' GROUP BY 1, 2, 3 ORDER BY 1, 2;\"",
+    "private_control_plane_reference": "Internal GitOps Control Plane (<private-gitops-repo>, redacted per DOC-011)"
+  },
+  "limitations": [
+    "Cross-pod step handoff falls back to in-process RwLock caches (mission_fetch_cache, mission_plan_cache, mission_exec_cache) when hatchet-sdk parent_output fails; killing a worker pod between zeroclaw-execute and factory-deliver triggers fail-honest 'Delivery Blocked — No Code Changes' (recoverable via @dark-gravity /retry, whereas a mid-zeroclaw-execute kill on #301 rescheduled automatically). Recommended follow-up: persist step artifacts in MinIO.",
+    "Killing factory-worker mid-MCP RPC to factory-mcp-server left 1 orphaned PVC (sandbox-ws-5c03d92c) after the sandbox Job TTL expired (300s); cleaned manually after recording. Recommended follow-up: attach Job ownerReference on sandbox PVCs or run a GC CronJob.",
+    "During the 3-mission burst (#300, #301, #494), Kafka consumer lag cleared in <30s (faster than KEDA pollingInterval: 30s), so factory-worker-scaledobject stayed ACTIVE=False, REPLICAS=1.",
+    "The LiteLLM proxy spend database is shared across Factory missions and concurrent R2R GraphRAG indexing tasks; exact per-mission spend totals are therefore reported alongside that shared scope.",
+    "The K8s Pod API alone cannot prove the host runsc runtime handler; host_runtime_handler_observed remains null and FR-008/CTRL-02 remain honestly classified as TESTED (not VERIFIED) despite the sanctioned micro-sandbox uname probe observing 4.19.0-gvisor vs host 7.0.0-56-generic.",
+    "The 6 FAILED Hatchet runs in the campaign window reflect real pre-fix failures caught during live testing (Bugs #1-#5 and the deliberate chaos pod-kill drill) before fixes #947-#951 and /retry recovery."
+  ]
+}
