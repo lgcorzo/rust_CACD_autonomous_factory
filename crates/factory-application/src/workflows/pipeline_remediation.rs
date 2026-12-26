@@ -206,18 +206,26 @@ impl PipelineRemediationService {
             .unwrap_or("unknown");
 
         let log_excerpt = extract_relevant_error_log(&event.error_log, 3500);
+        let pr_display = event
+            .pr_number
+            .map(|n| format!("PR #{n}"))
+            .unwrap_or_else(|| "PR N/A".to_string());
+        let line_display = classification
+            .line_number
+            .map(|n| format!("line {n}"))
+            .unwrap_or_else(|| "line N/A".to_string());
         let goal = format!(
-            "Fix {:?} error in {} (PR #{:?}, branch `{}`): {} in `{}` (line {:?})\n\nFailing job: {}\nFailing step: {}\nRun URL: {}\n\nError log excerpt:\n```\n{}\n```",
+            "Fix {:?} error in {} ({}, branch `{}`): {} in `{}` ({})\n\nFailing job: {}\nFailing step: {}\nRun URL: {}\n\nError log excerpt:\n```\n{}\n```",
             classification.category,
             event.repository,
-            event.pr_number,
+            pr_display,
             event.head_branch.as_deref().unwrap_or("main"),
             error_summary,
             classification
                 .file_path
                 .as_deref()
                 .unwrap_or("unknown file"),
-            classification.line_number,
+            line_display,
             event.failing_job,
             event.failing_step.as_deref().unwrap_or("N/A"),
             event.run_url,
