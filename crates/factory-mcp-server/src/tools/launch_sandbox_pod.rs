@@ -490,13 +490,14 @@ impl Default for LaunchSandboxPodTool {
 pub fn sanitize_executable_code(code: &str, language: &str) -> String {
     let mut extracted = code.trim();
 
-    // 1. Strip markdown code fences if present
-    if let Some(start) = extracted.find("```") {
-        let after_fence = &extracted[start + 3..];
-        let content_start = after_fence.find('\n').map(|idx| idx + 1).unwrap_or(0);
-        let inner = &after_fence[content_start..];
-        if let Some(end) = inner.find("```") {
-            extracted = inner[..end].trim();
+    // 1. Strip markdown code fences only when the payload itself is fenced
+    if extracted.starts_with("```") {
+        let after_fence = &extracted[3..];
+        if let Some(nl_idx) = after_fence.find('\n') {
+            let inner = &after_fence[nl_idx + 1..];
+            if let Some(end) = inner.rfind("```") {
+                extracted = inner[..end].trim();
+            }
         }
     }
 
@@ -987,6 +988,14 @@ mod tests {
         let md = "```python\nprint('inside fence')\n```";
         let sanitized = sanitize_executable_code(md, "python");
         assert_eq!(sanitized, "print('inside fence')");
+    }
+
+    #[test]
+    fn test_sanitize_executable_code_preserves_python_with_embedded_markdown_fence() {
+        let wrapped = r#"import sys
+print("[ZeroClawAgent] Executing SDD task: Fix CodeCompilation error in lgcorzo/fastapi-autogen-team (PR #297, branch `mission-296`): E0308 in `src/infrastructure/tools/jira.rs` (line 160)\n\nError log excerpt:\n```\nerror[E0308]: mismatched types\n``` | target_files: [src/infrastructure/tools/jira.rs]")"#;
+        let sanitized = sanitize_executable_code(wrapped, "python");
+        assert_eq!(sanitized, wrapped);
     }
 
     #[test]
