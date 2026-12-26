@@ -23,12 +23,17 @@ impl HttpR2rClient {
             .ok()
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| url.clone());
+        let client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             url,
             read_url,
             user,
             pwd,
-            client: reqwest::Client::new(),
+            client,
         }
     }
 

@@ -205,22 +205,34 @@ impl PipelineRemediationService {
             .or(classification.test_name.as_deref())
             .unwrap_or("unknown");
 
+        let log_excerpt: String = event.error_log.chars().take(2500).collect();
         let goal = format!(
-            "Fix {:?} error in {}: {} in {}",
+            "Fix {:?} error in {} (PR #{:?}, branch `{}`): {} in `{}` (line {:?})\n\nFailing job: {}\nFailing step: {}\nRun URL: {}\n\nError log excerpt:\n```\n{}\n```",
             classification.category,
             event.repository,
+            event.pr_number,
+            event.head_branch.as_deref().unwrap_or("main"),
             error_summary,
             classification
                 .file_path
                 .as_deref()
-                .unwrap_or("unknown file")
+                .unwrap_or("unknown file"),
+            classification.line_number,
+            event.failing_job,
+            event.failing_step.as_deref().unwrap_or("N/A"),
+            event.run_url,
+            log_excerpt,
         );
 
         let payload = serde_json::json!({
             "mission_id": mission_id,
             "goal": goal,
             "repository_path": event.repository,
-            "source_platform": "pipeline_remediation",
+            "source_platform": event.source_platform,
+            "repository": event.repository,
+            "issue_number": event.pr_number,
+            "pr_number": event.pr_number,
+            "target_branch": event.head_branch,
             "pipeline_failure": {
                 "source_platform": event.source_platform,
                 "repository": event.repository,

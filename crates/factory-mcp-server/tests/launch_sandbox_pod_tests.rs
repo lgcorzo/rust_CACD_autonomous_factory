@@ -298,3 +298,80 @@ fn test_dual_sandbox_profiles_micro_and_compilation() {
         "20Gi"
     );
 }
+
+#[test]
+fn test_hydrator_and_offline_workspace_job_specs() {
+    use factory_mcp_server::sandbox::SandboxWorkspaceSpec;
+    use factory_mcp_server::tools::launch_sandbox_pod::{
+        build_hydrator_job_spec, build_offline_workspace_job_spec, build_workspace_pvc_spec,
+    };
+
+    let pvc = build_workspace_pvc_spec("sandbox-ws-1234", "factory-sandboxes");
+    assert_eq!(pvc["kind"], "PersistentVolumeClaim");
+    assert_eq!(pvc["metadata"]["namespace"], "factory-sandboxes");
+
+    let ws = SandboxWorkspaceSpec {
+        workspace_url: "https://minio.local/ws.tar.zst?sig=abc".to_string(),
+        workspace_sha256: "deadbeef".to_string(),
+        cache_url: Some("https://minio.local/cache.tar.zst?sig=xyz".to_string()),
+        cache_sha256: Some("cafebabe".to_string()),
+        cache_lang: Some("rust".to_string()),
+    };
+    let hydrator = build_hydrator_job_spec(
+        "sandbox-hydrate-1234",
+        "sandbox-ws-1234",
+        "factory-sandboxes",
+        &ws,
+    )
+    .expect("hydrator spec should build");
+    assert_eq!(
+        hydrator["spec"]["template"]["metadata"]["labels"]["darkgravity.io/network-mode"],
+        "cache-hydrate"
+    );
+    assert_eq!(
+        hydrator["spec"]["template"]["spec"]["runtimeClassName"],
+        "gvisor"
+    );
+    assert_eq!(
+        hydrator["spec"]["template"]["spec"]["automountServiceAccountToken"],
+        false
+    );
+    let h_mounts = hydrator["spec"]["template"]["spec"]["containers"][0]["volumeMounts"]
+        .as_array()
+        .unwrap();
+    assert!(h_mounts.iter().any(|m| m["mountPath"] == "/workspace"));
+    assert!(h_mounts.iter().any(|m| m["mountPath"] == "/etc/minio-ca"));
+
+    let offline = build_offline_workspace_job_spec(
+        "sandbox-job-1234",
+        "sandbox-ws-1234",
+        "cargo test --offline",
+        true,
+        "factory-sandboxes",
+        "rust",
+    )
+    .expect("offline workspace job spec should build");
+    assert_eq!(
+        offline["spec"]["template"]["metadata"]["labels"]["darkgravity.io/network-mode"],
+        "offline"
+    );
+    assert_eq!(
+        offline["spec"]["template"]["spec"]["runtimeClassName"],
+        "gvisor"
+    );
+    assert_eq!(
+        offline["spec"]["template"]["spec"]["securityContext"]["fsGroup"],
+        65534
+    );
+    let env = offline["spec"]["template"]["spec"]["containers"][0]["env"]
+        .as_array()
+        .unwrap();
+    assert!(env
+        .iter()
+        .any(|e| e["name"] == "CARGO_NET_OFFLINE" && e["value"] == "true"));
+    let args = offline["spec"]["template"]["spec"]["containers"][0]["args"][0]
+        .as_str()
+        .unwrap();
+    assert!(args.contains("CARGO_HOME=/workspace/cache/cargo-home"));
+    assert!(args.contains("cd /workspace/repo"));
+}
