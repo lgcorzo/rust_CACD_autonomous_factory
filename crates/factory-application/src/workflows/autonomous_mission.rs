@@ -767,6 +767,9 @@ async fn record_semantica_phase_decision(
     relation: &str,
     ast_node_ids: Vec<String>,
     reasoning: &str,
+    repo: Option<&str>,
+    phase: &str,
+    outcome: &str,
 ) {
     let Ok(sem_url) = std::env::var("SEMANTICA_URL") else {
         return;
@@ -786,6 +789,12 @@ async fn record_semantica_phase_decision(
         parent_id,
         lane_id,
         relation: Some(relation.to_string()),
+        repo: repo
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        phase: Some(phase.to_string()),
+        outcome: Some(outcome.to_string()),
     };
     if let Err(err) = client.record_decision(&record).await {
         tracing::warn!(
@@ -794,6 +803,189 @@ async fn record_semantica_phase_decision(
             error = %err,
             "Semantica phase decision recording skipped (fail-open)"
         );
+    }
+}
+
+fn extract_file_hints_from_goal(goal: &str) -> Vec<String> {
+    let mut hints = Vec::new();
+    for raw in goal.split_whitespace() {
+        let cleaned = raw
+            .trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '`' | '"' | '\'' | '(' | ')' | '[' | ']' | ',' | ';' | ':' | '.'
+                )
+            })
+            .trim_start_matches("./");
+        if (cleaned.starts_with("src/")
+            || cleaned.starts_with("crates/")
+            || cleaned.starts_with("tests/")
+            || cleaned.starts_with("infrastructure/")
+            || cleaned.starts_with("tools/")
+            || cleaned.starts_with("scripts/"))
+            && cleaned.contains('.')
+            && cleaned.len() <= 160
+            && !hints.contains(&cleaned.to_string())
+        {
+            hints.push(cleaned.to_string());
+        }
+    }
+    hints.truncate(12);
+    hints
+}
+
+fn sanitize_semantica_error(raw: &str, max_chars: usize) -> String {
+    let collapsed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    for ch in collapsed.chars() {
+        if out.len() >= max_chars {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn format_failure_guardrails(
+    resp: &factory_infrastructure::MemoryQueryResponse,
+    max_chars: usize,
+) -> Option<String> {
+    let mut lines = Vec::new();
+    for item in &resp.items {
+        if matches!(item.outcome.as_str(), "failed" | "warn" | "blocked") {
+            let files = if item.ast_node_ids.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " files=[{}]",
+                    item.ast_node_ids
+                        .iter()
+                        .take(3)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            };
+            let reason = sanitize_semantica_error(&item.reasoning, 180);
+            lines.push(format!(
+                "- [{}/{}/{}]{} — {}",
+                item.mission_id, item.phase, item.outcome, files, reason
+            ));
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let joined = lines.join("\n");
+    if joined.chars().count() > max_chars {
+        let mut s: String = joined.chars().take(max_chars.saturating_sub(3)).collect();
+        s.push_str("...");
+        Some(s)
+    } else {
+        Some(joined)
+    }
+}
+
+async fn query_semantica_episodic_memory(
+    mission_id: &str,
+    repo: &str,
+    goal: &str,
+    files: &[String],
+    outcome: Option<&str>,
+    limit: usize,
+) -> Option<factory_infrastructure::MemoryQueryResponse> {
+    let sem_url = std::env::var("SEMANTICA_URL").ok()?;
+    let sem_url = sem_url.trim();
+    if sem_url.is_empty() {
+        return None;
+    }
+    let client = HttpSemanticaClient::new(sem_url.to_string(), Some("rustant-planner".to_string()));
+    let query_hint: String = goal
+        .lines()
+        .next()
+        .unwrap_or(goal)
+        .chars()
+        .take(160)
+        .collect();
+    let req = factory_infrastructure::MemoryQuery {
+        repo: if repo.trim().is_empty() {
+            None
+        } else {
+            Some(repo.trim().to_string())
+        },
+        files: files.to_vec(),
+        query: if query_hint.trim().is_empty() {
+            None
+        } else {
+            Some(query_hint)
+        },
+        outcome: outcome.map(ToOwned::to_owned),
+        limit: Some(limit),
+    };
+    match client.query_memory(&req).await {
+        Ok(resp) => {
+            tracing::info!(
+                mission_id = %mission_id,
+                repo = %repo,
+                memory_hits = resp.items.len(),
+                total_matched = resp.total_matched,
+                "Semantica active episodic memory queried"
+            );
+            Some(resp)
+        }
+        Err(err) => {
+            tracing::warn!(
+                mission_id = %mission_id,
+                error = %err,
+                "Semantica active memory query skipped (fail-open)"
+            );
+            None
+        }
+    }
+}
+
+fn format_provenance_markdown(
+    mission_id: &str,
+    rep: Option<&factory_infrastructure::ProvenanceReport>,
+) -> (String, String) {
+    match rep {
+        Some(r) => {
+            let dag_str = r
+                .dag_continuous
+                .map(|b| b.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            let edges_str = r
+                .edge_count
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            let phases_str = if r.phases_present.is_empty() {
+                "none".to_string()
+            } else {
+                r.phases_present.join(" -> ")
+            };
+            let evidence_section = format!(
+                "\n## Causal Provenance (Semantica)\n\n- **Mission ID**: `{}`\n- **Valid**: `{}`\n- **DAG Continuous**: `{}`\n- **Causal Edges**: `{}`\n- **Phases Verified**: `{}`\n- **Policy Violations**: `{}`\n",
+                mission_id,
+                r.is_valid,
+                dag_str,
+                edges_str,
+                phases_str,
+                r.policy_violations.len()
+            );
+            let pr_summary = format!(
+                "\n\n### Causal Provenance (Semantica)\n- `is_valid`: `{}` | `dag_continuous`: `{}` | `edge_count`: `{}` | `policy_violations`: `{}`\n- Phases: `{}`",
+                r.is_valid,
+                dag_str,
+                edges_str,
+                r.policy_violations.len(),
+                phases_str
+            );
+            (evidence_section, pr_summary)
+        }
+        None => (
+            String::new(),
+            "\n\n### Causal Provenance (Semantica)\n- Pre-delivery verification skipped (Semantica unavailable; fail-open).".to_string(),
+        ),
     }
 }
 
@@ -1730,7 +1922,33 @@ pub fn create_mission_workflow_with_clients(
                 kafka_client
                     .publish_thought(&mission_id, "Starting planning phase...", "rustant")
                     .await?;
-                let plan = rustant.plan_mission(&mission_id, &input.goal).await?;
+                let file_hints = extract_file_hints_from_goal(&input.goal);
+                let sem_repo = input.repository.as_deref().unwrap_or("");
+                let sem_memory = query_semantica_episodic_memory(
+                    &mission_id,
+                    sem_repo,
+                    &input.goal,
+                    &file_hints,
+                    None,
+                    6,
+                )
+                .await;
+                let episodic_md = sem_memory
+                    .as_ref()
+                    .map(|m| m.summary_markdown.as_str())
+                    .filter(|s| !s.trim().is_empty());
+                let failure_guardrails = sem_memory
+                    .as_ref()
+                    .and_then(|m| format_failure_guardrails(m, 800));
+                let mut plan = rustant
+                    .plan_mission_with_memory(&mission_id, &input.goal, episodic_md)
+                    .await?;
+                if let (Some(guardrails), Some(obj)) = (failure_guardrails, plan.as_object_mut()) {
+                    obj.insert(
+                        "semantica_failure_guardrails".to_string(),
+                        serde_json::Value::String(guardrails),
+                    );
+                }
                 kafka_client
                     .publish_thought(&mission_id, "Plan generated successfully", "rustant")
                     .await?;
@@ -1771,8 +1989,11 @@ pub fn create_mission_workflow_with_clients(
                     Some(format!("dec-{}", mission_id)),
                     None,
                     "PLANNED_FROM",
-                    vec![],
+                    file_hints,
                     "Planning completed",
+                    input.repository.as_deref(),
+                    "plan",
+                    "ok",
                 )
                 .await;
                 Ok(plan)
@@ -1888,6 +2109,20 @@ pub fn create_mission_workflow_with_clients(
                 };
                 let mut sdd_tasks =
                     resolve_sdd_tasks_from_plan_output(parent_plan.as_ref(), cached_plan.as_ref());
+                let sem_guardrails = parent_plan
+                    .as_ref()
+                    .or(cached_plan.as_ref())
+                    .and_then(|p| p.get("semantica_failure_guardrails"))
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                if let Some(ref gr) = sem_guardrails {
+                    for task in &mut sdd_tasks {
+                        task.description.push_str("\n\n[Prior Semantica Failure Guardrails]\n");
+                        task.description.push_str(gr);
+                    }
+                }
 
                 if sdd_tasks.is_empty() {
                     // Fall back to reading latest tasks.md if available
@@ -2477,6 +2712,9 @@ pub fn create_mission_workflow_with_clients(
                     "IMPLEMENTED_FROM",
                     sem_ast_ids,
                     &format!("Executed {} task(s)", sdd_tasks.len()),
+                    input.repository.as_deref(),
+                    "execute",
+                    "ok",
                 )
                 .await;
 
@@ -2949,8 +3187,11 @@ pub fn create_mission_workflow_with_clients(
                                     Some(format!("exec-{}", mission_id)),
                                     None,
                                     "VALIDATED",
-                                    vec![],
+                                    touched_files.clone(),
                                     title,
+                                    input.repository.as_deref(),
+                                    "validate",
+                                    "ok",
                                 )
                                 .await;
 
@@ -3061,6 +3302,20 @@ pub fn create_mission_workflow_with_clients(
                             &stuck_alert,
                         )
                         .await;
+                        record_semantica_phase_decision(
+                            &mission_id,
+                            format!("val-fail-{}-{}", mission_id, attempt),
+                            "zeroclaw-validator",
+                            Some(format!("exec-{}", mission_id)),
+                            None,
+                            "VALIDATION_FAILED",
+                            touched_files.clone(),
+                            &format!("Deadlock: {}", sanitize_semantica_error(&last_error, 380)),
+                            input.repository.as_deref(),
+                            "validate",
+                            "failed",
+                        )
+                        .await;
 
                         // Clean error recovery: stash git state
                         let _ = std::process::Command::new("git")
@@ -3101,6 +3356,20 @@ pub fn create_mission_workflow_with_clients(
                             &input,
                             "🚨 Circuit Breaker: Agent-Stuck State Triggered (Max Retries)",
                             &stuck_alert,
+                        )
+                        .await;
+                        record_semantica_phase_decision(
+                            &mission_id,
+                            format!("val-fail-{}-{}", mission_id, attempt),
+                            "zeroclaw-validator",
+                            Some(format!("exec-{}", mission_id)),
+                            None,
+                            "VALIDATION_FAILED",
+                            touched_files.clone(),
+                            &sanitize_semantica_error(&last_error, 400),
+                            input.repository.as_deref(),
+                            "validate",
+                            "failed",
                         )
                         .await;
 
@@ -3364,6 +3633,18 @@ pub fn create_mission_workflow_with_clients(
                     "Aethelgard LLM-as-a-Judge SAST forensic evaluation executed on exact `changes.patch`.",
                 )
                 .await;
+                let review_str = review.to_string().to_uppercase();
+                let review_outcome = if review_str.contains("REJECT")
+                    || review_str.contains("CRITICAL")
+                    || review
+                        .get("findings")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|a| !a.is_empty())
+                {
+                    "warn"
+                } else {
+                    "ok"
+                };
                 record_semantica_phase_decision(
                     &mission_id,
                     format!("rev-{}", mission_id),
@@ -3373,6 +3654,9 @@ pub fn create_mission_workflow_with_clients(
                     "REVIEWED",
                     vec![],
                     "Security review completed",
+                    input.repository.as_deref(),
+                    "review",
+                    review_outcome,
                 )
                 .await;
 
@@ -3735,10 +4019,43 @@ pub fn create_mission_workflow_with_clients(
                                         .post_pull_request_comment(repo, pr_num, &update_msg)
                                         .await;
                                 } else {
+                                    let provenance_report = match std::env::var("SEMANTICA_URL") {
+                                        Ok(sem_url) if !sem_url.trim().is_empty() => {
+                                            let sem_client = HttpSemanticaClient::new(
+                                                sem_url.trim().to_string(),
+                                                Some("factory-deliver".to_string()),
+                                            );
+                                            match sem_client.verify_provenance(&mission_id).await {
+                                                Ok(rep) => {
+                                                    tracing::info!(
+                                                        mission_id = %mission_id,
+                                                        is_valid = rep.is_valid,
+                                                        dag_continuous = ?rep.dag_continuous,
+                                                        edge_count = ?rep.edge_count,
+                                                        chain_len = rep.causal_chain.len(),
+                                                        "Semantica causal provenance verified before PR creation"
+                                                    );
+                                                    Some(rep)
+                                                }
+                                                Err(err) => {
+                                                    tracing::warn!(
+                                                        mission_id = %mission_id,
+                                                        error = %err,
+                                                        "Semantica verify_provenance skipped (fail-open)"
+                                                    );
+                                                    None
+                                                }
+                                            }
+                                        }
+                                        _ => None,
+                                    };
+                                    let (prov_evidence_md, prov_pr_md) =
+                                        format_provenance_markdown(&mission_id, provenance_report.as_ref());
+
                                     if !committed_evidence {
                                         let mission_doc = format!(
-                                            "# Dark Gravity Mission `{}`\n\n- **Issue**: #{}\n- **Status**: Validated in gVisor & Aethelgard SAST\n",
-                                            mission_id, issue_number
+                                            "# Dark Gravity Mission `{}`\n\n- **Issue**: #{}\n- **Status**: Validated in gVisor & Aethelgard SAST\n{}",
+                                            mission_id, issue_number, prov_evidence_md
                                         );
                                         if let Err(e) = gh
                                             .commit_file(
@@ -3760,8 +4077,8 @@ pub fn create_mission_workflow_with_clients(
                                         issue_number
                                     );
                                     let pr_desc = format!(
-                                        "Closes #{}\n\nAutomated delivery by Dark Gravity autonomous CA/CD factory.\nMission ID: `{}`",
-                                        issue_number, mission_id
+                                        "Closes #{}\n\nAutomated delivery by Dark Gravity autonomous CA/CD factory.\nMission ID: `{}`{}",
+                                        issue_number, mission_id, prov_pr_md
                                     );
                                     match gh.create_pull_request(repo, &pr_title, &branch_name, "main", &pr_desc).await {
                                         Ok(url) => {
@@ -3778,28 +4095,6 @@ pub fn create_mission_workflow_with_clients(
                                                 &final_msg,
                                             )
                                             .await;
-                                            if let Ok(sem_url) = std::env::var("SEMANTICA_URL") {
-                                                let sem_url = sem_url.trim();
-                                                if !sem_url.is_empty() {
-                                                    let sem_client = HttpSemanticaClient::new(
-                                                        sem_url.to_string(),
-                                                        Some("factory-deliver".to_string()),
-                                                    );
-                                                    match sem_client.verify_provenance(&mission_id).await {
-                                                        Ok(rep) => tracing::info!(
-                                                            mission_id = %mission_id,
-                                                            is_valid = rep.is_valid,
-                                                            chain_len = rep.causal_chain.len(),
-                                                            "Semantica causal provenance verified before delivery record"
-                                                        ),
-                                                        Err(err) => tracing::warn!(
-                                                            mission_id = %mission_id,
-                                                            error = %err,
-                                                            "Semantica verify_provenance skipped (fail-open)"
-                                                        ),
-                                                    }
-                                                }
-                                            }
                                             record_semantica_phase_decision(
                                                 &mission_id,
                                                 format!("del-{}", mission_id),
@@ -3809,6 +4104,9 @@ pub fn create_mission_workflow_with_clients(
                                                 "DELIVERED",
                                                 vec![],
                                                 &format!("PR delivered: {}", url),
+                                                input.repository.as_deref(),
+                                                "deliver",
+                                                "ok",
                                             )
                                             .await;
                                         }
@@ -4346,5 +4644,44 @@ mod tests {
         assert_eq!(tasks_empty.len(), 2);
         assert_eq!(tasks_empty[0].target_files, vec!["src/a.rs".to_string()]);
         assert_eq!(tasks_empty[1].target_files, vec!["src/b.rs".to_string()]);
+    }
+
+    #[test]
+    fn test_extract_file_hints_and_provenance_markdown() {
+        let goal = "Refactor `src/interface/http/middleware.rs` and update tests/http.rs (also see crates/core/src/lib.rs).";
+        assert_eq!(
+            extract_file_hints_from_goal(goal),
+            vec![
+                "src/interface/http/middleware.rs".to_string(),
+                "tests/http.rs".to_string(),
+                "crates/core/src/lib.rs".to_string(),
+            ]
+        );
+
+        let err = sanitize_semantica_error("line1\n   line2   \t error", 20);
+        assert_eq!(err, "line1 line2 error");
+
+        let rep = factory_infrastructure::ProvenanceReport {
+            patch_id: "m-1".to_string(),
+            is_valid: true,
+            causal_chain: vec!["poller:dec-m-1".to_string()],
+            policy_violations: vec![],
+            dag_continuous: Some(true),
+            edge_count: Some(4),
+            phases_present: vec![
+                "ingest".to_string(),
+                "plan".to_string(),
+                "execute".to_string(),
+                "validate".to_string(),
+                "review".to_string(),
+            ],
+            missing_phases: vec![],
+        };
+        let (ev_md, pr_md) = format_provenance_markdown("m-1", Some(&rep));
+        assert!(ev_md.contains("## Causal Provenance (Semantica)"));
+        assert!(ev_md.contains("**DAG Continuous**: `true`"));
+        assert!(ev_md.contains("**Causal Edges**: `4`"));
+        assert!(pr_md.contains("`dag_continuous`: `true`"));
+        assert!(pr_md.contains("`edge_count`: `4`"));
     }
 }

@@ -16,6 +16,24 @@ pub struct HttpAethalgardClient {
     client: reqwest::Client,
 }
 
+fn resolve_semantica_endpoint_from(
+    endpoint_env: Option<&str>,
+    url_env: Option<&str>,
+) -> Option<String> {
+    endpoint_env
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| url_env.map(str::trim).filter(|s| !s.is_empty()))
+        .map(ToOwned::to_owned)
+}
+
+fn resolve_semantica_endpoint() -> Option<String> {
+    resolve_semantica_endpoint_from(
+        std::env::var("SEMANTICA_ENDPOINT").ok().as_deref(),
+        std::env::var("SEMANTICA_URL").ok().as_deref(),
+    )
+}
+
 impl HttpAethalgardClient {
     pub fn new(webhook_url: String) -> Self {
         let client = reqwest::Client::builder()
@@ -25,7 +43,7 @@ impl HttpAethalgardClient {
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             webhook_url,
-            semantica_endpoint: std::env::var("SEMANTICA_ENDPOINT").ok(),
+            semantica_endpoint: resolve_semantica_endpoint(),
             client,
         }
     }
@@ -111,5 +129,25 @@ mod tests {
             .notify_remediation("mission-test", "sample error")
             .await
             .expect("whitespace webhook URL must skip cleanly");
+    }
+
+    #[test]
+    fn test_resolve_semantica_endpoint_prefers_endpoint_then_url() {
+        assert_eq!(
+            resolve_semantica_endpoint_from(
+                Some("http://primary:8080"),
+                Some("http://fallback:8080")
+            ),
+            Some("http://primary:8080".to_string())
+        );
+        assert_eq!(
+            resolve_semantica_endpoint_from(None, Some(" http://fallback:8080 ")),
+            Some("http://fallback:8080".to_string())
+        );
+        assert_eq!(
+            resolve_semantica_endpoint_from(Some("   "), Some("http://fallback:8080")),
+            Some("http://fallback:8080".to_string())
+        );
+        assert_eq!(resolve_semantica_endpoint_from(Some(""), Some("  ")), None);
     }
 }

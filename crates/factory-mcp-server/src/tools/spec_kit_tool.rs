@@ -89,20 +89,48 @@ impl Default for MockSpecProvider {
     }
 }
 
+pub fn sanitize_mission_workdir_segment(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 80 || trimmed.contains("..") {
+        return None;
+    }
+    if trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn resolve_spec_workdir(base_dir: &std::path::Path, args: &[String]) -> std::path::PathBuf {
+    for arg in args {
+        if let Some(raw_id) = arg.strip_prefix("--mission-id=") {
+            if let Some(seg) = sanitize_mission_workdir_segment(raw_id) {
+                return base_dir.join("speckit-missions").join(seg);
+            }
+        }
+    }
+    base_dir.to_path_buf()
+}
+
 #[async_trait]
 impl SpecProvider for MockSpecProvider {
-    async fn invoke(&self, command: SpecKitCommand, _args: Vec<String>) -> anyhow::Result<String> {
+    async fn invoke(&self, command: SpecKitCommand, args: Vec<String>) -> anyhow::Result<String> {
         let command_str = serde_json::to_string(&command)?
             .trim_matches('"')
             .to_string();
 
-        let specify_dir = self.base_dir.join(".specify");
-        let target_specs_dir =
-            if self.specs_dir.is_absolute() || self.base_dir == std::path::Path::new(".") {
-                self.specs_dir.clone()
-            } else {
-                self.base_dir.join(&self.specs_dir)
-            };
+        let workdir = resolve_spec_workdir(&self.base_dir, &args);
+        let specify_dir = workdir.join(".specify");
+        let target_specs_dir = if workdir != self.base_dir {
+            workdir.join("specs")
+        } else if self.specs_dir.is_absolute() || self.base_dir == std::path::Path::new(".") {
+            self.specs_dir.clone()
+        } else {
+            self.base_dir.join(&self.specs_dir)
+        };
 
         match command {
             SpecKitCommand::Init => {
@@ -156,12 +184,16 @@ impl CliSpecProvider {
 
 #[async_trait]
 impl SpecProvider for CliSpecProvider {
-    async fn invoke(&self, command: SpecKitCommand, _args: Vec<String>) -> anyhow::Result<String> {
+    async fn invoke(&self, command: SpecKitCommand, args: Vec<String>) -> anyhow::Result<String> {
         let command_str = serde_json::to_string(&command)?
             .trim_matches('"')
             .to_string();
 
         let base_dir = MockSpecProvider::determine_writable_base_dir();
+        let workdir = resolve_spec_workdir(&base_dir, &args);
+        if workdir != base_dir {
+            tokio::fs::create_dir_all(&workdir).await?;
+        }
 
         // Handle 'init' command specifically with real specify CLI
         if matches!(command, SpecKitCommand::Init) {
@@ -170,7 +202,7 @@ impl SpecProvider for CliSpecProvider {
                 .arg("--here")
                 .arg("--force")
                 .arg("--non-interactive")
-                .current_dir(&base_dir);
+                .current_dir(&workdir);
 
             match cmd.output().await {
                 Ok(output) => {
@@ -198,7 +230,7 @@ impl SpecProvider for CliSpecProvider {
         // top-level specify/plan/execute/verify/git-commit subcommands).
         let mut cmd = tokio::process::Command::new(&self.cli_path);
         cmd.arg("artifact").arg("list").arg("--json");
-        cmd.current_dir(&base_dir);
+        cmd.current_dir(&workdir);
 
         match cmd.output().await {
             Ok(output) => {
@@ -279,6 +311,10 @@ impl Tool for SpecKitTool {
                         "type": "string"
                     },
                     "description": "Arguments to pass to the CLI"
+                },
+                "mission_id": {
+                    "type": "string",
+                    "description": "Optional mission ID used to isolate SpecKit init working directory per mission"
                 }
             },
             "required": ["command"]
@@ -293,7 +329,7 @@ impl Tool for SpecKitTool {
 
         let command: SpecKitCommand = serde_json::from_value(json!(command_str))?;
 
-        let args = params
+        let mut args = params
             .get("args")
             .and_then(|v| v.as_array())
             .map(|arr| {
@@ -302,6 +338,14 @@ impl Tool for SpecKitTool {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
+
+        if let Some(mid) = params.get("mission_id").and_then(|v| v.as_str()) {
+            if !args.iter().any(|a| a.starts_with("--mission-id=")) {
+                if let Some(sanitized) = sanitize_mission_workdir_segment(mid) {
+                    args.push(format!("--mission-id={}", sanitized));
+                }
+            }
+        }
 
         match self.invoke_spec_kit(command, args).await {
             Ok(output) => Ok(CallToolResult {
@@ -385,5 +429,70 @@ mod tests {
             .await
             .unwrap();
         assert!(res.contains("Mock specify executed successfully"));
+    }
+
+    #[test]
+    fn test_sanitize_mission_workdir_segment() {
+        assert_eq!(
+            sanitize_mission_workdir_segment("lgcorzo-fastapi-autogen-team-309"),
+            Some("lgcorzo-fastapi-autogen-team-309".to_string())
+        );
+        assert_eq!(sanitize_mission_workdir_segment("../etc/passwd"), None);
+        assert_eq!(sanitize_mission_workdir_segment("a/b"), None);
+        assert_eq!(sanitize_mission_workdir_segment("   "), None);
+        assert_eq!(sanitize_mission_workdir_segment(&"a".repeat(81)), None);
+    }
+
+    #[tokio::test]
+    async fn test_concurrent_mock_spec_provider_mission_isolation() {
+        let unique = uuid::Uuid::new_v4().to_string();
+        let base = std::path::PathBuf::from(format!("target/test-iso-{}", unique));
+        let provider = MockSpecProvider {
+            specs_dir: base.join("specs"),
+            base_dir: base.clone(),
+        };
+        let p1 = provider.clone();
+        let p2 = provider.clone();
+        let (r1, r2) = tokio::join!(
+            async move {
+                p1.invoke(
+                    SpecKitCommand::Init,
+                    vec!["--mission-id=mission-alpha".to_string()],
+                )
+                .await?;
+                p1.invoke(
+                    SpecKitCommand::Specify,
+                    vec!["--mission-id=mission-alpha".to_string()],
+                )
+                .await
+            },
+            async move {
+                p2.invoke(
+                    SpecKitCommand::Init,
+                    vec!["--mission-id=mission-beta".to_string()],
+                )
+                .await?;
+                p2.invoke(
+                    SpecKitCommand::Specify,
+                    vec!["--mission-id=mission-beta".to_string()],
+                )
+                .await
+            }
+        );
+        r1.unwrap();
+        r2.unwrap();
+        assert!(base
+            .join("speckit-missions/mission-alpha/.specify/init-options.json")
+            .exists());
+        assert!(base
+            .join("speckit-missions/mission-beta/.specify/init-options.json")
+            .exists());
+        assert!(base
+            .join("speckit-missions/mission-alpha/specs/spec.md")
+            .exists());
+        assert!(base
+            .join("speckit-missions/mission-beta/specs/spec.md")
+            .exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
