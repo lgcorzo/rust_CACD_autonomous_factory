@@ -755,6 +755,48 @@ fn has_s3_endpoint_env() -> bool {
         .is_some_and(|v| !v.trim().is_empty())
 }
 
+/// Records a fail-open causal provenance decision node in Semantica-AGI (`svc:semantica`).
+/// Never fails mission execution if Semantica is transiently unavailable.
+#[allow(clippy::too_many_arguments)]
+async fn record_semantica_phase_decision(
+    mission_id: &str,
+    decision_id: String,
+    agent_id: &str,
+    parent_id: Option<String>,
+    lane_id: Option<String>,
+    relation: &str,
+    ast_node_ids: Vec<String>,
+    reasoning: &str,
+) {
+    let Ok(sem_url) = std::env::var("SEMANTICA_URL") else {
+        return;
+    };
+    let sem_url = sem_url.trim();
+    if sem_url.is_empty() {
+        return;
+    }
+    let client = HttpSemanticaClient::new(sem_url.to_string(), Some(agent_id.to_string()));
+    let record = factory_infrastructure::DecisionRecord {
+        decision_id: decision_id.clone(),
+        agent_id: agent_id.to_string(),
+        mission_id: mission_id.to_string(),
+        reasoning: reasoning.to_string(),
+        ast_node_ids,
+        timestamp: chrono::Utc::now().to_rfc3339(),
+        parent_id,
+        lane_id,
+        relation: Some(relation.to_string()),
+    };
+    if let Err(err) = client.record_decision(&record).await {
+        tracing::warn!(
+            mission_id = %mission_id,
+            decision_id = %decision_id,
+            error = %err,
+            "Semantica phase decision recording skipped (fail-open)"
+        );
+    }
+}
+
 /// Persists a workflow step output to MinIO (best-effort) so a replacement worker pod
 /// can recover cross-pod handoff state when `hatchet-sdk` `parent_output` fails.
 pub async fn persist_step_output(
@@ -1722,6 +1764,17 @@ pub fn create_mission_workflow_with_clients(
                     ws_persist.as_deref(),
                 )
                 .await;
+                record_semantica_phase_decision(
+                    &mission_id,
+                    format!("plan-{}", mission_id),
+                    "rustant-planner",
+                    Some(format!("dec-{}", mission_id)),
+                    None,
+                    "PLANNED_FROM",
+                    vec![],
+                    "Planning completed",
+                )
+                .await;
                 Ok(plan)
             })
         })
@@ -2411,6 +2464,21 @@ pub fn create_mission_workflow_with_clients(
                     ws_persist.as_deref(),
                 )
                 .await;
+                let sem_ast_ids: Vec<String> = touched_files
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect();
+                record_semantica_phase_decision(
+                    &mission_id,
+                    format!("exec-{}", mission_id),
+                    "zeroclaw",
+                    Some(format!("plan-{}", mission_id)),
+                    lane_outputs.first().map(|l| l.lane_id.clone()),
+                    "IMPLEMENTED_FROM",
+                    sem_ast_ids,
+                    &format!("Executed {} task(s)", sdd_tasks.len()),
+                )
+                .await;
 
                 Ok(result_val)
             })
@@ -2874,6 +2942,17 @@ pub fn create_mission_workflow_with_clients(
                                     &details,
                                 )
                                 .await;
+                                record_semantica_phase_decision(
+                                    &mission_id,
+                                    format!("val-{}", mission_id),
+                                    "zeroclaw-validator",
+                                    Some(format!("exec-{}", mission_id)),
+                                    None,
+                                    "VALIDATED",
+                                    vec![],
+                                    title,
+                                )
+                                .await;
 
                                 return Ok(raw_res);
                             } else {
@@ -3285,6 +3364,17 @@ pub fn create_mission_workflow_with_clients(
                     "Aethelgard LLM-as-a-Judge SAST forensic evaluation executed on exact `changes.patch`.",
                 )
                 .await;
+                record_semantica_phase_decision(
+                    &mission_id,
+                    format!("rev-{}", mission_id),
+                    "rustant-reviewer",
+                    Some(format!("val-{}", mission_id)),
+                    None,
+                    "REVIEWED",
+                    vec![],
+                    "Security review completed",
+                )
+                .await;
 
                 Ok(review)
             })
@@ -3686,6 +3776,39 @@ pub fn create_mission_workflow_with_clients(
                                                 &input,
                                                 "🚀 Delivery Completed",
                                                 &final_msg,
+                                            )
+                                            .await;
+                                            if let Ok(sem_url) = std::env::var("SEMANTICA_URL") {
+                                                let sem_url = sem_url.trim();
+                                                if !sem_url.is_empty() {
+                                                    let sem_client = HttpSemanticaClient::new(
+                                                        sem_url.to_string(),
+                                                        Some("factory-deliver".to_string()),
+                                                    );
+                                                    match sem_client.verify_provenance(&mission_id).await {
+                                                        Ok(rep) => tracing::info!(
+                                                            mission_id = %mission_id,
+                                                            is_valid = rep.is_valid,
+                                                            chain_len = rep.causal_chain.len(),
+                                                            "Semantica causal provenance verified before delivery record"
+                                                        ),
+                                                        Err(err) => tracing::warn!(
+                                                            mission_id = %mission_id,
+                                                            error = %err,
+                                                            "Semantica verify_provenance skipped (fail-open)"
+                                                        ),
+                                                    }
+                                                }
+                                            }
+                                            record_semantica_phase_decision(
+                                                &mission_id,
+                                                format!("del-{}", mission_id),
+                                                "factory-deliver",
+                                                Some(format!("rev-{}", mission_id)),
+                                                None,
+                                                "DELIVERED",
+                                                vec![],
+                                                &format!("PR delivered: {}", url),
                                             )
                                             .await;
                                         }
