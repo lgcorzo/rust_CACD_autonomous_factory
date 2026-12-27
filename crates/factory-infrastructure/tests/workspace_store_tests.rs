@@ -149,6 +149,38 @@ async fn workspace_store_round_trip_and_cache_hit() {
 }
 
 #[tokio::test]
+async fn workspace_store_step_output_round_trip_and_missing_key() {
+    let s3 = Arc::new(FaultInjectingS3::default());
+    let store = WorkspaceStore::new(s3, DEFAULT_WORKSPACE_BUCKET);
+
+    assert_eq!(
+        store
+            .get_step_output("mission-42", "zeroclaw-execute")
+            .await
+            .unwrap(),
+        None
+    );
+
+    let payload = serde_json::json!({
+        "status": "completed",
+        "artifacts": [["src/lib.rs", "pub fn ok() {}\n"]],
+        "touched_files": ["src/lib.rs"]
+    });
+    let key = store
+        .put_step_output("mission-42", "zeroclaw-execute", &payload)
+        .await
+        .unwrap();
+    assert_eq!(key, "missions/mission-42/steps/zeroclaw-execute.json");
+    assert_eq!(
+        store
+            .get_step_output("mission-42", "zeroclaw-execute")
+            .await
+            .unwrap(),
+        Some(payload)
+    );
+}
+
+#[tokio::test]
 async fn f1_interrupted_archive_upload_preserves_parent_pointer() {
     let s3 = Arc::new(FaultInjectingS3::default());
     let store = WorkspaceStore::new(s3.clone(), DEFAULT_WORKSPACE_BUCKET);

@@ -190,3 +190,89 @@ async fn test_cancellation_compensation_and_worker_restart_recovery() {
 
     let _ = std::fs::remove_dir_all(&state_dir);
 }
+
+#[derive(Default)]
+struct InMemoryS3 {
+    objects: std::sync::Mutex<std::collections::HashMap<(String, String), Vec<u8>>>,
+}
+
+#[async_trait::async_trait]
+impl factory_infrastructure::S3Storage for InMemoryS3 {
+    async fn put_object(&self, bucket: &str, key: &str, data: Vec<u8>) -> anyhow::Result<()> {
+        self.objects
+            .lock()
+            .unwrap()
+            .insert((bucket.to_string(), key.to_string()), data);
+        Ok(())
+    }
+
+    async fn get_object(&self, bucket: &str, key: &str) -> anyhow::Result<Vec<u8>> {
+        self.objects
+            .lock()
+            .unwrap()
+            .get(&(bucket.to_string(), key.to_string()))
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("NoSuchKey: {bucket}/{key}"))
+    }
+
+    async fn list_buckets(&self) -> anyhow::Result<Vec<String>> {
+        Ok(vec![
+            factory_infrastructure::DEFAULT_WORKSPACE_BUCKET.to_string(),
+        ])
+    }
+
+    async fn list_objects(
+        &self,
+        bucket: &str,
+        prefix: Option<String>,
+    ) -> anyhow::Result<Vec<String>> {
+        let pref = prefix.unwrap_or_default();
+        Ok(self
+            .objects
+            .lock()
+            .unwrap()
+            .keys()
+            .filter(|(b, k)| b == bucket && k.starts_with(&pref))
+            .map(|(_, k)| k.clone())
+            .collect())
+    }
+}
+
+#[tokio::test]
+async fn test_cross_pod_step_output_and_artifacts_recover_from_minio_when_local_cache_empty() {
+    use factory_application::workflows::autonomous_mission::{
+        load_latest_artifacts_fallback, load_step_output_from_cache_or_store,
+        persist_latest_artifacts, persist_step_output,
+    };
+    use factory_infrastructure::{DEFAULT_WORKSPACE_BUCKET, WorkspaceStore};
+
+    let s3 = Arc::new(InMemoryS3::default());
+    let store = WorkspaceStore::new(s3, DEFAULT_WORKSPACE_BUCKET);
+    let mission_id = "mission-cross-pod-01";
+
+    let exec_payload = serde_json::json!({
+        "status": "ok",
+        "artifacts": [{ "path": "src/main.rs", "content": "fn main() {}\n" }],
+        "touched_files": ["src/main.rs"]
+    });
+    persist_step_output(mission_id, "zeroclaw-execute", &exec_payload, Some(&store)).await;
+    persist_latest_artifacts(
+        mission_id,
+        &[("src/main.rs".to_string(), "fn main() {}\n".to_string())],
+        Some(&store),
+    )
+    .await;
+
+    // Simulate replacement pod with empty in-process caches
+    let recovered_step =
+        load_step_output_from_cache_or_store(mission_id, "zeroclaw-execute", None, Some(&store))
+            .await
+            .expect("step output should recover from MinIO");
+    assert_eq!(recovered_step, exec_payload);
+
+    let recovered_arts = load_latest_artifacts_fallback(mission_id, Vec::new(), Some(&store)).await;
+    assert_eq!(
+        recovered_arts,
+        vec![("src/main.rs".to_string(), "fn main() {}\n".to_string())]
+    );
+}

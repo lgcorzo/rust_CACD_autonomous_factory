@@ -48,6 +48,10 @@ impl WorkspaceKeyLayout {
         format!("missions/{mission_id}/changes.patch")
     }
 
+    pub fn mission_step_output(mission_id: &str, step: &str) -> String {
+        format!("missions/{mission_id}/steps/{step}.json")
+    }
+
     pub fn dependency_cache(lang: &str, repo_hash: &str) -> String {
         format!("caches/{lang}/{repo_hash}.tar.zst")
     }
@@ -111,6 +115,44 @@ impl WorkspaceStore {
     pub async fn get_mission_patch(&self, mission_id: &str) -> anyhow::Result<Vec<u8>> {
         let key = WorkspaceKeyLayout::mission_patch(mission_id);
         self.storage.get_object(&self.bucket, &key).await
+    }
+
+    pub async fn put_step_output(
+        &self,
+        mission_id: &str,
+        step: &str,
+        payload: &serde_json::Value,
+    ) -> anyhow::Result<String> {
+        let key = WorkspaceKeyLayout::mission_step_output(mission_id, step);
+        let bytes = serde_json::to_vec(payload)?;
+        self.storage.put_object(&self.bucket, &key, bytes).await?;
+        Ok(key)
+    }
+
+    pub async fn get_step_output(
+        &self,
+        mission_id: &str,
+        step: &str,
+    ) -> anyhow::Result<Option<serde_json::Value>> {
+        let key = WorkspaceKeyLayout::mission_step_output(mission_id, step);
+        match self.storage.get_object(&self.bucket, &key).await {
+            Ok(bytes) => {
+                let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+                Ok(Some(value))
+            }
+            Err(err) => {
+                let msg = err.to_string().to_ascii_lowercase();
+                if msg.contains("nosuchkey")
+                    || msg.contains("not found")
+                    || msg.contains("404")
+                    || msg.contains("no such key")
+                {
+                    Ok(None)
+                } else {
+                    Err(err)
+                }
+            }
+        }
     }
 
     pub async fn put_mission_workspace(
@@ -381,6 +423,10 @@ mod tests {
         assert_eq!(
             WorkspaceKeyLayout::mission_patch("m-1"),
             "missions/m-1/changes.patch"
+        );
+        assert_eq!(
+            WorkspaceKeyLayout::mission_step_output("m-1", "zeroclaw-execute"),
+            "missions/m-1/steps/zeroclaw-execute.json"
         );
         assert_eq!(
             WorkspaceKeyLayout::dependency_cache("rust", "deadbeef"),
