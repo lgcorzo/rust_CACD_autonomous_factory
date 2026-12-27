@@ -9,6 +9,12 @@ pub struct DecisionRecord {
     pub reasoning: String,
     pub ast_node_ids: Vec<String>,
     pub timestamp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -174,7 +180,26 @@ mod tests {
             reasoning: "Refactored module to reduce cyclomatic complexity".to_string(),
             ast_node_ids: vec!["fn_parse_ast".to_string()],
             timestamp: "2026-08-13T17:00:00Z".to_string(),
+            parent_id: None,
+            lane_id: None,
+            relation: None,
         };
+
+        let val_none = serde_json::to_value(&record).unwrap();
+        assert!(val_none.get("parent_id").is_none());
+        assert!(val_none.get("lane_id").is_none());
+        assert!(val_none.get("relation").is_none());
+
+        let linked = DecisionRecord {
+            parent_id: Some("plan-mis-456".to_string()),
+            lane_id: Some("T001".to_string()),
+            relation: Some("IMPLEMENTED_FROM".to_string()),
+            ..record.clone()
+        };
+        let val_some = serde_json::to_value(&linked).unwrap();
+        assert_eq!(val_some["parent_id"], "plan-mis-456");
+        assert_eq!(val_some["lane_id"], "T001");
+        assert_eq!(val_some["relation"], "IMPLEMENTED_FROM");
 
         let res = mock.record_decision(&record).await;
         assert!(res.is_ok());

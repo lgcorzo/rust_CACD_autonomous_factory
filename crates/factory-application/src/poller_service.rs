@@ -458,6 +458,9 @@ impl PollerDaemonService {
                 ),
                 ast_node_ids: vec![],
                 timestamp: chrono::Utc::now().to_rfc3339(),
+                parent_id: None,
+                lane_id: None,
+                relation: Some("INGESTED".to_string()),
             };
             let _ = semantica.record_decision(&record).await;
         }
