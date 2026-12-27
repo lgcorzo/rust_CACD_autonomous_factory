@@ -65,10 +65,17 @@ pub struct CriAttestationResponse {
     pub observed_at: String,
 }
 
+/// JSON response returned by `GET /v1/attest/sandboxes`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CriSandboxesResponse {
+    pub items: Vec<CriAttestationResponse>,
+}
+
 #[derive(Clone)]
 pub struct AttestorState {
     pub socket_path: String,
     pub auth_token: String,
+    pub allowed_namespace: Option<String>,
 }
 
 fn sandbox_state_name(state: i32) -> &'static str {
@@ -106,6 +113,35 @@ pub fn decode_grpc_frame(frame: &[u8]) -> anyhow::Result<&[u8]> {
         );
     }
     Ok(&frame[5..end])
+}
+
+/// Lists all pod sandboxes with non-empty UID and runtime handler, optionally scoped to one namespace.
+pub fn list_attestations(
+    resp: &ListPodSandboxResponse,
+    allowed_namespace: Option<&str>,
+) -> Vec<CriAttestationResponse> {
+    let observed_at = chrono::Utc::now().to_rfc3339();
+    resp.items
+        .iter()
+        .filter_map(|sb| {
+            let meta = sb.metadata.as_ref()?;
+            if meta.uid.trim().is_empty() || sb.runtime_handler.trim().is_empty() {
+                return None;
+            }
+            if let Some(ns) = allowed_namespace
+                && meta.namespace != ns
+            {
+                return None;
+            }
+            Some(CriAttestationResponse {
+                pod_uid: meta.uid.clone(),
+                pod_sandbox_id: sb.id.clone(),
+                runtime_handler: sb.runtime_handler.clone(),
+                state: sandbox_state_name(sb.state).to_string(),
+                observed_at: observed_at.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Finds a matching pod sandbox by Kubernetes `pod_uid` inside a decoded CRI response.
@@ -223,6 +259,37 @@ async fn healthz() -> impl IntoResponse {
     (StatusCode::OK, Json(serde_json::json!({ "status": "ok" })))
 }
 
+async fn attest_sandboxes(
+    State(state): State<Arc<AttestorState>>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if !check_bearer_auth(&headers, &state.auth_token) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized" })),
+        );
+    }
+    match query_cri_list_pod_sandbox(&state.socket_path).await {
+        Ok(list) => {
+            let items = list_attestations(&list, state.allowed_namespace.as_deref());
+            match serde_json::to_value(CriSandboxesResponse { items }) {
+                Ok(val) => (StatusCode::OK, Json(val)),
+                Err(err) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": err.to_string() })),
+                ),
+            }
+        }
+        Err(err) => {
+            tracing::warn!(error = %err, socket = %state.socket_path, "CRI query failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": "cri query failed" })),
+            )
+        }
+    }
+}
+
 async fn attest_pod(
     State(state): State<Arc<AttestorState>>,
     Path(pod_uid): Path<String>,
@@ -241,19 +308,24 @@ async fn attest_pod(
         );
     }
     match query_cri_list_pod_sandbox(&state.socket_path).await {
-        Ok(list) => match find_attestation_by_uid(&list, &pod_uid) {
-            Some(att) => match serde_json::to_value(&att) {
-                Ok(val) => (StatusCode::OK, Json(val)),
-                Err(err) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": err.to_string() })),
+        Ok(list) => {
+            let match_att = list_attestations(&list, state.allowed_namespace.as_deref())
+                .into_iter()
+                .find(|att| att.pod_uid == pod_uid);
+            match match_att {
+                Some(att) => match serde_json::to_value(&att) {
+                    Ok(val) => (StatusCode::OK, Json(val)),
+                    Err(err) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": err.to_string() })),
+                    ),
+                },
+                None => (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "error": "pod sandbox not found" })),
                 ),
-            },
-            None => (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "pod sandbox not found" })),
-            ),
-        },
+            }
+        }
         Err(err) => {
             tracing::warn!(error = %err, socket = %state.socket_path, "CRI query failed");
             (
@@ -267,6 +339,7 @@ async fn attest_pod(
 pub fn build_router(state: Arc<AttestorState>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/v1/attest/sandboxes", get(attest_sandboxes))
         .route("/v1/attest/pod/{pod_uid}", get(attest_pod))
         .with_state(state)
 }
@@ -279,14 +352,21 @@ pub async fn run_attest_daemon(
     if auth_token.trim().is_empty() {
         anyhow::bail!("ATTESTOR_AUTH_TOKEN must be set and non-empty (fail closed)");
     }
+    let allowed_namespace = match std::env::var("ATTESTOR_NAMESPACE") {
+        Ok(v) if v.trim().is_empty() => None,
+        Ok(v) => Some(v.trim().to_string()),
+        Err(_) => Some("factory-sandboxes".to_string()),
+    };
     let state = Arc::new(AttestorState {
         socket_path: socket_path.clone(),
         auth_token,
+        allowed_namespace: allowed_namespace.clone(),
     });
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     tracing::info!(
         bind_addr = %bind_addr,
         socket_path = %socket_path,
+        allowed_namespace = ?allowed_namespace,
         "Starting read-only gVisor CRI attestor daemon"
     );
     axum::serve(listener, build_router(state)).await?;
@@ -340,6 +420,14 @@ mod tests {
         assert_eq!(runc.state, "SANDBOX_NOTREADY");
 
         assert!(find_attestation_by_uid(&decoded, "missing-uid").is_none());
+
+        let scoped = list_attestations(&decoded, Some("factory-sandboxes"));
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].pod_uid, "uid-runsc");
+        assert_eq!(scoped[0].runtime_handler, "runsc");
+
+        let all = list_attestations(&decoded, None);
+        assert_eq!(all.len(), 2);
     }
 
     #[tokio::test]
@@ -347,6 +435,7 @@ mod tests {
         let app = build_router(Arc::new(AttestorState {
             socket_path: "/nonexistent/containerd.sock".to_string(),
             auth_token: "secret-token".to_string(),
+            allowed_namespace: Some("factory-sandboxes".to_string()),
         }));
 
         let res_no_auth = app
@@ -362,6 +451,7 @@ mod tests {
         assert_eq!(res_no_auth.status(), StatusCode::UNAUTHORIZED);
 
         let res_bad_auth = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/v1/attest/pod/abc")
@@ -372,5 +462,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res_bad_auth.status(), StatusCode::UNAUTHORIZED);
+
+        let res_list_no_auth = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/attest/sandboxes")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_list_no_auth.status(), StatusCode::UNAUTHORIZED);
+
+        let res_list_auth_no_sock = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v1/attest/sandboxes")
+                    .header("authorization", "Bearer secret-token")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_list_auth_no_sock.status(), StatusCode::BAD_GATEWAY);
     }
 }

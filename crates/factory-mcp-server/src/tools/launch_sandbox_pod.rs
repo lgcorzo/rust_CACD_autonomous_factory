@@ -301,15 +301,23 @@ pub struct CriAttestationResponse {
     pub observed_at: Option<String>,
 }
 
-/// Queries the read-only node CRI runtime attestor for a live pod UID.
-/// Fails closed (returns `None`) on missing config, non-200 status, timeout, or UID mismatch.
+#[derive(Debug, Clone, Deserialize)]
+struct CriSandboxesResponse {
+    #[serde(default)]
+    items: Vec<CriAttestationResponse>,
+}
+
+/// Queries the namespace-scoped read-only node CRI runtime attestor list endpoint
+/// and matches `target_ref` in-process (never interpolating pod UIDs into the URL).
+/// Fails closed (returns `None`) on missing config, non-200 status, timeout, or no match.
 pub async fn fetch_cri_runtime_handler(
     base_url: &str,
     auth_token: Option<&str>,
-    pod_uid: &str,
+    target_ref: &str,
 ) -> Option<CriAttestationResponse> {
     let base = base_url.trim().trim_end_matches('/');
-    if base.is_empty() || pod_uid.trim().is_empty() {
+    let target = target_ref.trim();
+    if base.is_empty() || target.is_empty() {
         return None;
     }
     let client = reqwest::Client::builder()
@@ -317,7 +325,7 @@ pub async fn fetch_cri_runtime_handler(
         .timeout(Duration::from_secs(3))
         .build()
         .ok()?;
-    let url = format!("{base}/v1/attest/pod/{pod_uid}");
+    let url = format!("{base}/v1/attest/sandboxes");
     let mut req = client.get(&url);
     if let Some(tok) = auth_token.map(str::trim).filter(|s| !s.is_empty()) {
         req = req.bearer_auth(tok);
@@ -327,27 +335,20 @@ pub async fn fetch_cri_runtime_handler(
         Ok(r) => {
             tracing::debug!(
                 status = %r.status(),
-                pod_uid = %pod_uid,
                 "CRI attestor returned non-success status"
             );
             return None;
         }
         Err(e) => {
-            tracing::debug!(error = %e, pod_uid = %pod_uid, "CRI attestor request failed");
+            tracing::debug!(error = %e, "CRI attestor request failed");
             return None;
         }
     };
-    let parsed: CriAttestationResponse = resp.json().await.ok()?;
-    if parsed.pod_uid != pod_uid || parsed.runtime_handler.trim().is_empty() {
-        tracing::warn!(
-            expected_uid = %pod_uid,
-            got_uid = %parsed.pod_uid,
-            handler = %parsed.runtime_handler,
-            "CRI attestor returned mismatched UID or empty runtime_handler"
-        );
-        return None;
-    }
-    Some(parsed)
+    let parsed: CriSandboxesResponse = resp.json().await.ok()?;
+    parsed
+        .items
+        .into_iter()
+        .find(|item| item.pod_uid == target && !item.runtime_handler.trim().is_empty())
 }
 
 /// Builds a Kubernetes strategic/merge patch setting a single Job `ownerReference`

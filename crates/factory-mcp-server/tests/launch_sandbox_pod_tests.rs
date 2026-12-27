@@ -384,34 +384,31 @@ async fn test_cri_attestor_client_runsc_verified_and_runc_or_error_unverified() 
 
     let server = MockServer::start().await;
 
+    let uid_runsc = "11111111-1111-1111-1111-111111111111";
+    let uid_runc = "22222222-2222-2222-2222-222222222222";
+    let uid_missing = "33333333-3333-3333-3333-333333333333";
+
     Mock::given(method("GET"))
-        .and(path("/v1/attest/pod/uid-runsc"))
+        .and(path("/v1/attest/sandboxes"))
         .and(header("authorization", "Bearer tok-123"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "pod_uid": "uid-runsc",
-            "pod_sandbox_id": "sb-runsc",
-            "runtime_handler": "runsc",
-            "state": "SANDBOX_READY"
+            "items": [
+                {
+                    "pod_uid": uid_runsc,
+                    "pod_sandbox_id": "sb-runsc",
+                    "runtime_handler": "runsc",
+                    "state": "SANDBOX_READY"
+                },
+                {
+                    "pod_uid": uid_runc,
+                    "runtime_handler": "runc"
+                }
+            ]
         })))
         .mount(&server)
         .await;
 
-    Mock::given(method("GET"))
-        .and(path("/v1/attest/pod/uid-runc"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "pod_uid": "uid-runc",
-            "runtime_handler": "runc"
-        })))
-        .mount(&server)
-        .await;
-
-    Mock::given(method("GET"))
-        .and(path("/v1/attest/pod/uid-err"))
-        .respond_with(ResponseTemplate::new(500))
-        .mount(&server)
-        .await;
-
-    let ok_runsc = fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), "uid-runsc")
+    let ok_runsc = fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), uid_runsc)
         .await
         .expect("runsc response should parse");
     let mut a = fully_observed();
@@ -420,7 +417,7 @@ async fn test_cri_attestor_client_runsc_verified_and_runc_or_error_unverified() 
     assert_eq!(checks.verification_status, "VERIFIED");
     assert!(checks.effective_runtime_is_gvisor);
 
-    let ok_runc = fetch_cri_runtime_handler(&server.uri(), None, "uid-runc")
+    let ok_runc = fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), uid_runc)
         .await
         .expect("runc response should parse");
     let mut b = fully_observed();
@@ -428,7 +425,23 @@ async fn test_cri_attestor_client_runsc_verified_and_runc_or_error_unverified() 
     assert_unverified(b, "Runtime handler mismatch");
 
     assert!(
-        fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), "uid-err")
+        fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), uid_missing)
+            .await
+            .is_none()
+    );
+    assert!(
+        fetch_cri_runtime_handler(&server.uri(), Some("wrong-token"), uid_runsc)
+            .await
+            .is_none()
+    );
+    assert!(fetch_cri_runtime_handler(&server.uri(), None, uid_runsc)
+        .await
+        .is_none());
+    assert!(fetch_cri_runtime_handler("", Some("tok-123"), uid_runsc)
+        .await
+        .is_none());
+    assert!(
+        fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), "   ")
             .await
             .is_none()
     );
