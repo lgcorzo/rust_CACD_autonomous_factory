@@ -375,3 +375,77 @@ fn test_hydrator_and_offline_workspace_job_specs() {
     assert!(args.contains("CARGO_HOME=/workspace/cache/cargo-home"));
     assert!(args.contains("cd /workspace/repo"));
 }
+
+#[tokio::test]
+async fn test_cri_attestor_client_runsc_verified_and_runc_or_error_unverified() {
+    use factory_mcp_server::tools::launch_sandbox_pod::fetch_cri_runtime_handler;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+
+    let uid_runsc = "11111111-1111-1111-1111-111111111111";
+    let uid_runc = "22222222-2222-2222-2222-222222222222";
+    let uid_missing = "33333333-3333-3333-3333-333333333333";
+
+    Mock::given(method("GET"))
+        .and(path("/v1/attest/sandboxes"))
+        .and(header("authorization", "Bearer tok-123"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "items": [
+                {
+                    "pod_uid": uid_runsc,
+                    "pod_sandbox_id": "sb-runsc",
+                    "runtime_handler": "runsc",
+                    "state": "SANDBOX_READY"
+                },
+                {
+                    "pod_uid": uid_runc,
+                    "runtime_handler": "runc"
+                }
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let ok_runsc = fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), uid_runsc)
+        .await
+        .expect("runsc response should parse");
+    let mut a = fully_observed();
+    a.observed_runtime.host_runtime_handler_observed = Some(ok_runsc.runtime_handler);
+    let checks = eval(&a);
+    assert_eq!(checks.verification_status, "VERIFIED");
+    assert!(checks.effective_runtime_is_gvisor);
+
+    let ok_runc = fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), uid_runc)
+        .await
+        .expect("runc response should parse");
+    let mut b = fully_observed();
+    b.observed_runtime.host_runtime_handler_observed = Some(ok_runc.runtime_handler);
+    assert_unverified(b, "Runtime handler mismatch");
+
+    assert!(
+        fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), uid_missing)
+            .await
+            .is_none()
+    );
+    assert!(
+        fetch_cri_runtime_handler(&server.uri(), Some("wrong-token"), uid_runsc)
+            .await
+            .is_none()
+    );
+    assert!(fetch_cri_runtime_handler(&server.uri(), None, uid_runsc)
+        .await
+        .is_none());
+    assert!(fetch_cri_runtime_handler("", Some("tok-123"), uid_runsc)
+        .await
+        .is_none());
+    assert!(
+        fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), "   ")
+            .await
+            .is_none()
+    );
+    let mut c = fully_observed();
+    c.observed_runtime.host_runtime_handler_observed = None;
+    assert_unverified(c, "Runtime observation unavailable");
+}

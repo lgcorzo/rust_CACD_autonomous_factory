@@ -1,5 +1,12 @@
 use async_trait::async_trait;
 use serde_json::json;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock;
+
+const R2R_TOKEN_TTL: Duration = Duration::from_secs(20 * 60);
+const R2R_GRAPH_SEARCH_TIMEOUT: Duration = Duration::from_secs(10);
+const R2R_CHUNK_FALLBACK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]
 #[async_trait]
@@ -15,6 +22,7 @@ pub struct HttpR2rClient {
     user: String,
     pwd: String,
     client: reqwest::Client,
+    token_cache: Arc<RwLock<Option<(String, Instant)>>>,
 }
 
 impl HttpR2rClient {
@@ -24,8 +32,8 @@ impl HttpR2rClient {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| url.clone());
         let client = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -34,6 +42,7 @@ impl HttpR2rClient {
             user,
             pwd,
             client,
+            token_cache: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -42,7 +51,20 @@ impl HttpR2rClient {
         self
     }
 
+    async fn invalidate_token(&self) {
+        *self.token_cache.write().await = None;
+    }
+
     async fn get_token(&self) -> anyhow::Result<String> {
+        {
+            let guard = self.token_cache.read().await;
+            if let Some((tok, issued_at)) = guard.as_ref() {
+                if issued_at.elapsed() < R2R_TOKEN_TTL {
+                    return Ok(tok.clone());
+                }
+            }
+        }
+
         let login_url = format!("{}/v3/users/login", self.url.trim_end_matches('/'));
         let login_res = self
             .client
@@ -70,40 +92,97 @@ impl HttpR2rClient {
             .ok_or_else(|| {
                 tracing::error!("Failed to retrieve access token from R2R");
                 anyhow::anyhow!("Failed to retrieve access token from R2R")
-            })?;
+            })?
+            .to_string();
 
-        Ok(token.to_string())
+        *self.token_cache.write().await = Some((token.clone(), Instant::now()));
+        Ok(token)
     }
-}
 
-#[async_trait]
-impl R2rClient for HttpR2rClient {
-    async fn search(&self, query: &str) -> anyhow::Result<String> {
-        let token = self.get_token().await?;
-
+    async fn execute_search_request(
+        &self,
+        token: &str,
+        query: &str,
+        graph_enabled: bool,
+        timeout: Duration,
+    ) -> Result<(reqwest::StatusCode, String), reqwest::Error> {
         let search_url = format!(
             "{}/v3/retrieval/search",
             self.read_url.trim_end_matches('/')
         );
-        let search_res = self
+        let resp = self
             .client
             .post(&search_url)
             .bearer_auth(token)
+            .timeout(timeout)
             .json(&json!({
                 "query": query,
                 "search_settings": {
                     "use_semantic_search": true,
                     "limit": 5,
                     "graph_settings": {
-                        "enabled": true
+                        "enabled": graph_enabled
                     }
                 }
             }))
             .send()
             .await?;
+        let status = resp.status();
+        let body = resp.text().await?;
+        Ok((status, body))
+    }
+}
 
-        let status = search_res.status();
-        let body_text = search_res.text().await?;
+#[async_trait]
+impl R2rClient for HttpR2rClient {
+    async fn search(&self, query: &str) -> anyhow::Result<String> {
+        let mut token = self.get_token().await?;
+
+        let mut graph_attempt = self
+            .execute_search_request(&token, query, true, R2R_GRAPH_SEARCH_TIMEOUT)
+            .await;
+        if let Ok((reqwest::StatusCode::UNAUTHORIZED, _)) = graph_attempt {
+            tracing::info!("R2R search returned 401; refreshing cached bearer token");
+            self.invalidate_token().await;
+            token = self.get_token().await?;
+            graph_attempt = self
+                .execute_search_request(&token, query, true, R2R_GRAPH_SEARCH_TIMEOUT)
+                .await;
+        }
+
+        let (status, body_text) = match graph_attempt {
+            Ok((st, body)) if st.is_success() => (st, body),
+            Ok((st, _body)) if st.is_server_error() => {
+                tracing::warn!(
+                    status = %st,
+                    "R2R graph-enabled search failed with 5xx; falling back to chunk-only semantic search"
+                );
+                match self
+                    .execute_search_request(&token, query, false, R2R_CHUNK_FALLBACK_TIMEOUT)
+                    .await
+                {
+                    Ok((fb_st, fb_body)) if fb_st.is_success() => (fb_st, fb_body),
+                    _ => {
+                        tracing::error!("R2R search query failed with status {}", st);
+                        anyhow::bail!("R2R search query failed with status {}", st);
+                    }
+                }
+            }
+            Ok((st, body)) => (st, body),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "R2R graph-enabled search timed out or errored; falling back to chunk-only semantic search"
+                );
+                match self
+                    .execute_search_request(&token, query, false, R2R_CHUNK_FALLBACK_TIMEOUT)
+                    .await
+                {
+                    Ok((fb_st, fb_body)) if fb_st.is_success() => (fb_st, fb_body),
+                    _ => return Err(err.into()),
+                }
+            }
+        };
 
         if !status.is_success() {
             tracing::error!("R2R search query failed with status {}", status);
@@ -355,6 +434,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_r2r_token_cached_across_searches() {
+        let mock_server = MockServer::start().await;
+        let client =
+            HttpR2rClient::new(mock_server.uri(), "admin".to_string(), "admin".to_string());
+
+        Mock::given(method("POST"))
+            .and(path("/v3/users/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": { "access_token": "tok_1" }
+            })))
+            .expect(1)
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/v3/retrieval/search"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": { "chunk_search_results": [{ "text": "Cached hit" }] }
+            })))
+            .expect(2)
+            .mount(&mock_server)
+            .await;
+
+        assert!(client.search("first").await.unwrap().contains("Cached hit"));
+        assert!(client
+            .search("second")
+            .await
+            .unwrap()
+            .contains("Cached hit"));
+    }
+
+    #[tokio::test]
+    async fn test_r2r_search_falls_back_to_chunk_only_when_graph_5xx() {
+        let mock_server = MockServer::start().await;
+        let client =
+            HttpR2rClient::new(mock_server.uri(), "admin".to_string(), "admin".to_string());
+
+        Mock::given(method("POST"))
+            .and(path("/v3/users/login"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": { "access_token": "tok_fb" }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/v3/retrieval/search"))
+            .and(wiremock::matchers::body_partial_json(json!({
+                "search_settings": { "graph_settings": { "enabled": true } }
+            })))
+            .respond_with(ResponseTemplate::new(503).set_body_string("graph busy"))
+            .mount(&mock_server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/v3/retrieval/search"))
+            .and(wiremock::matchers::body_partial_json(json!({
+                "search_settings": { "graph_settings": { "enabled": false } }
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": { "chunk_search_results": [{ "text": "Chunk fallback hit" }] }
+            })))
+            .mount(&mock_server)
+            .await;
+
+        let res = client.search("timeout recovery").await.unwrap();
+        assert!(res.contains("Chunk fallback hit"));
+    }
+
+    #[tokio::test]
     async fn test_read_write_url_separation() {
         let write_server = MockServer::start().await;
         let read_server = MockServer::start().await;
@@ -362,13 +511,13 @@ mod tests {
         let client = HttpR2rClient::new(write_server.uri(), "user".to_string(), "pwd".to_string())
             .with_read_url(read_server.uri());
 
-        // Login goes to primary write_server
+        // Login goes to primary write_server (cached and reused across search + metric write)
         Mock::given(method("POST"))
             .and(path("/v3/users/login"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
                 "results": { "access_token": "mock_token" }
             })))
-            .expect(2)
+            .expect(1)
             .mount(&write_server)
             .await;
 
