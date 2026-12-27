@@ -1,0 +1,170 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-2026-018",
+  "title": "Coding Factory v3 Durability, KEDA Multi-Replica Scaling, Live CRI gVisor Attestation & FinOps Isolation",
+  "generated_at": "2026-12-27T11:08:30Z",
+  "date_utc": "2026-12-27",
+  "baseline_factory_image_sha": "de2127cd33be3bb9e39d94fcb605f61a8fdaee46",
+  "wave1_factory_image_sha": "764ff9ab838b13a5797dfb4aa462ab5a63d93597",
+  "wave2_3_factory_image_sha": "3c88ec451655680e0e1a5f3a6f493490c7401ca2",
+  "control_plane_alias": "Internal GitOps Control Plane",
+  "hardening_prs": [
+    {
+      "pr": 953,
+      "commit_sha": "764ff9ab838b13a5797dfb4aa462ab5a63d93597",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/953",
+      "wave": "wave1",
+      "summary": "Durable MinIO cross-pod step output store and lazy workspace re-hydration, ephemeral sandbox PVC labels, atomic Job ownerReference transfer (hydrator -> main test Job before hydrator deletion), and removal of hardcoded private fallback identifiers."
+    },
+    {
+      "pr": 954,
+      "commit_sha": "3c88ec451655680e0e1a5f3a6f493490c7401ca2",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/954",
+      "wave": "wave2_3",
+      "summary": "Read-only node CRI gVisor attestor daemon (factory-cli attest-daemon with namespace-scoped GET /v1/attest/sandboxes) and client integration in launch_sandbox_pod, shared LiteLLM FinOps vtag/metadata attribution (dark-gravity-factory), and R2R JWT caching with bounded 10s graph -> 5s chunk-only semantic fallback."
+    }
+  ],
+  "tests": {
+    "test_a_chaos_pod_kill_and_pvc_gc": {
+      "target_repo": "lgcorzo/fastapi-autogen-team",
+      "language": "rust",
+      "issue_number": 304,
+      "pr_number": 305,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/305",
+      "merged_sha": "da9e62681d8ec609334a8990b7e731681fd77e1c",
+      "all_ci_checks_green": true,
+      "chaos_action": "Deleted active factory-worker pod mid-flight during zeroclaw-validate at 2026-12-27T10:04:59Z",
+      "minio_cross_pod_recovered_keys": [
+        "repo-fetch",
+        "zeroclaw-execute",
+        "workspace-archive",
+        "latest-artifacts"
+      ],
+      "offline_gvisor_command": "cargo test --offline -- --test-threads=1",
+      "offline_gvisor_tests_passed": 45,
+      "offline_gvisor_tests_total": 45,
+      "delivery_blocked_count": 0,
+      "orphan_pvcs_remaining": 0,
+      "pvc_owner_ref_cascade_verified": true,
+      "killed_pod_pvc_auto_gc_verified": true,
+      "pre_wave2_3_baseline_attestation": {
+        "host_runtime_handler_observed": null,
+        "verification_status": "UNVERIFIED",
+        "effective_runtime_is_gvisor": false
+      }
+    },
+    "test_b_keda_multi_replica_scaling": {
+      "burst_started_at_utc": "2026-12-27T10:57:04Z",
+      "simultaneous_issues_dispatched": 3,
+      "missions_delivered": 2,
+      "missions_failed": 1,
+      "min_replicas": 1,
+      "peak_replicas": 2,
+      "max_replicas_configured": 6,
+      "polling_interval_seconds": 10,
+      "triggers": [
+        "kafka",
+        "postgresql"
+      ],
+      "hpa_peak_targets": "0/1 (avg), 500m/1 (avg)",
+      "scaled_object_ready": true,
+      "scaled_back_to_min_replicas": true,
+      "cross_pod_minio_handoff_missions": [
+        "lgcorzo-fastapi-autogen-team-306",
+        "lgcorzo-mlops-python-package-496"
+      ],
+      "delivery_blocked_count": 0,
+      "observed_concurrency_finding": {
+        "issue_ref": "lgcorzo/fastapi-autogen-team#307",
+        "hatchet_run_id": "e1615b50-21d4-405c-a1b5-85e38bf44586",
+        "stage": "rustant-plan",
+        "error": "MCP Tool Execution Failed: SpecKit CLI init exited with error",
+        "root_cause_class": "concurrent_speckit_init_contention",
+        "follow_up": "Isolate SpecKit CLI init directory per mission_id in a subsequent hardening wave."
+      }
+    },
+    "test_c_live_cri_runsc_attestation": {
+      "attestor_architecture": "Non-root (65534:1002), readOnlyRootFilesystem=true, automountServiceAccountToken=false, read-only containerd CRI socket, bearer-authenticated GET /v1/attest/sandboxes scoped to factory-sandboxes namespace, NetworkPolicy ingress restricted to factory-mcp-server.",
+      "smoke_test_http_codes": {
+        "healthz": 200,
+        "unauthenticated_sandboxes": 401,
+        "authenticated_sandboxes": 200
+      },
+      "before_after_comparison": {
+        "before_wave2_3": {
+          "host_runtime_handler_observed": null,
+          "verification_status": "UNVERIFIED",
+          "effective_runtime_is_gvisor": false
+        },
+        "after_wave2_3": {
+          "host_runtime_handler_observed": "runsc",
+          "verification_status": "VERIFIED",
+          "effective_runtime_is_gvisor": true
+        }
+      },
+      "attested_missions": [
+        {
+          "mission_id": "lgcorzo-fastapi-autogen-team-306",
+          "target_repo": "lgcorzo/fastapi-autogen-team",
+          "language": "rust",
+          "issue_number": 306,
+          "pr_number": 308,
+          "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/308",
+          "merged_sha": "d494461303464267b9c4b61921c515e70ab469b1",
+          "hatchet_run_id": "526e6d80-fb20-44d1-a8c4-01605d53dc6c",
+          "sandbox_job": "sandbox-job-b89d3289",
+          "host_runtime_handler_observed": "runsc",
+          "runtime_type": "cri_observed:runsc",
+          "verification_status": "VERIFIED",
+          "effective_runtime_is_gvisor": true,
+          "failures": [],
+          "exit_code": 0,
+          "all_ci_checks_green": true
+        },
+        {
+          "mission_id": "lgcorzo-mlops-python-package-496",
+          "target_repo": "lgcorzo/mlops-python-package",
+          "language": "python",
+          "issue_number": 496,
+          "pr_number": 497,
+          "pr_url": "https://github.com/lgcorzo/mlops-python-package/pull/497",
+          "merged_sha": "c2307d1e3479abe0dab523a4df947425bbfec87c",
+          "hatchet_run_id": "425dcc8d-061b-41b0-b52c-5d5cd3a1f30e",
+          "sandbox_job": "sandbox-job-22fa2a81",
+          "offline_gvisor_command": "pytest -n 2 tests/",
+          "offline_gvisor_duration_ms": 370918,
+          "host_runtime_handler_observed": "runsc",
+          "runtime_type": "cri_observed:runsc",
+          "verification_status": "VERIFIED",
+          "effective_runtime_is_gvisor": true,
+          "failures": [],
+          "exit_code": 0,
+          "all_ci_checks_green": true
+        }
+      ],
+      "orphan_pvcs_remaining": 0,
+      "signed_fr008_record_modified": false,
+      "signed_fr008_note": "Existing Ed25519-signed FR-008 record/state artifacts remain unmodified; this benchmark records per-mission continuous CRI attestation observed on live workloads."
+    },
+    "test_d_finops_isolation_and_r2r_fallback": {
+      "litellm_virtual_key_alias": "dark-gravity-factory",
+      "spend_logs_window_minutes": 60,
+      "factory_attributed_calls": 6,
+      "factory_request_tags_breakdown": {
+        "x-vtags-team:dark-gravity-ops": 4,
+        "user:dark-gravity-factory,x-vtags-team:dark-gravity-ops": 2
+      },
+      "other_default_user_calls_excluded": 297,
+      "r2r_graph_to_chunk_fallback_observed": true,
+      "r2r_fallback_elapsed_seconds": 5,
+      "r2r_http_200_observed": true,
+      "r2r_unhandled_hangs": 0
+    }
+  },
+  "limitations": [
+    "Measured on a single-node Kubernetes lab cluster; multi-node pod scheduling distribution across distinct physical nodes remains pending cluster expansion.",
+    "One of three simultaneous burst missions (issue #307) failed during rustant-plan due to concurrent SpecKit CLI init contention; recorded honestly as a follow-up concurrency hardening item.",
+    "Zero-dollar spend figures reflect local/unpriced proxy model configuration during the test window; isolation is proven via virtual key alias and request_tags separation in SpendLogs.",
+    "No private repository names, local workstation paths, internal hostnames, internal IP addresses, or credentials are included (DOC-011 compliant)."
+  ]
+}
