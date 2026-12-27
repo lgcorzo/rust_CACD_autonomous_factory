@@ -57,7 +57,8 @@ pub use github::{GithubClient, GithubIssue, HttpGithubClient};
 pub use semantica::MockSemanticaClient;
 
 pub use semantica::{
-    Conflict, DecisionRecord, HttpSemanticaClient, MissionPlan, ProvenanceReport, SemanticaClient,
+    Conflict, DecisionRecord, HttpSemanticaClient, MemoryEntry, MemoryQuery, MemoryQueryResponse,
+    MissionPlan, ProvenanceReport, SemanticaClient,
 };
 
 #[cfg(any(test, feature = "test-utils"))]

@@ -461,6 +461,9 @@ impl PollerDaemonService {
                 parent_id: None,
                 lane_id: None,
                 relation: Some("INGESTED".to_string()),
+                repo: Some(issue.repository.clone()),
+                phase: Some("ingest".to_string()),
+                outcome: Some("ok".to_string()),
             };
             let _ = semantica.record_decision(&record).await;
         }

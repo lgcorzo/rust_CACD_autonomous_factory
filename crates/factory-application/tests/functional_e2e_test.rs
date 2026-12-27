@@ -30,6 +30,7 @@ async fn test_dark_gravity_e2e_mission_cycle_success() {
                 is_valid: true,
                 causal_chain: vec!["Epic -> Spec -> AST Patch".to_string()],
                 policy_violations: vec![],
+                ..Default::default()
             })
         });
 

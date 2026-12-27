@@ -93,12 +93,21 @@ impl RustantAgent {
     }
 
     pub async fn plan_mission(&self, mission_id: &str, goal: &str) -> anyhow::Result<Value> {
+        self.plan_mission_with_memory(mission_id, goal, None).await
+    }
+
+    pub async fn plan_mission_with_memory(
+        &self,
+        mission_id: &str,
+        goal: &str,
+        episodic_memory: Option<&str>,
+    ) -> anyhow::Result<Value> {
         let mission_id = factory_core::security::mission_id::validate_mission_id(mission_id)
             .map_err(|e| anyhow::anyhow!(e))?;
         tracing::info!(mission_id = %mission_id, goal = %goal, "Planning mission");
 
         // 1. Context Pruning (R2R) - Gracefully fallback if R2R service is unreachable or unauthenticated
-        let context = match self.r2r_client.search(goal).await {
+        let r2r_context = match self.r2r_client.search(goal).await {
             Ok(ctx) => ctx,
             Err(e) => {
                 tracing::warn!(
@@ -110,13 +119,28 @@ impl RustantAgent {
             }
         };
 
-        // 2. 6-Phase Spec-Kit sequence via MCP
+        let context = match episodic_memory.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(mem) => {
+                let bounded: String = mem.chars().take(1500).collect();
+                if r2r_context.trim().is_empty() {
+                    format!("## Semantica Episodic Memory\n{}", bounded)
+                } else {
+                    format!(
+                        "{}\n\n## Semantica Episodic Memory\n{}",
+                        r2r_context, bounded
+                    )
+                }
+            }
+            None => r2r_context,
+        };
+
+        // 2. 6-Phase Spec-Kit sequence via MCP (isolated per mission_id)
         let phases = vec!["init", "specify", "plan", "execute", "verify", "git-commit"];
 
         for phase in phases {
             let mut args = vec![];
 
-            // Inject R2R context into specify
+            // Inject R2R + Semantica active memory context into specify
             if phase == "specify" {
                 args.push(format!("--context={}", context));
             }
@@ -126,7 +150,8 @@ impl RustantAgent {
                     "invoke_spec_kit",
                     json!({
                         "command": phase,
-                        "args": args
+                        "args": args,
+                        "mission_id": mission_id
                     }),
                 )
                 .await?;

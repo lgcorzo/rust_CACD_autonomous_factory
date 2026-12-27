@@ -283,6 +283,7 @@ impl McpServer {
             bridge::BridgeTool, deep_research_tool::DeepResearchTool,
             execute_code::ExecuteCodeTool, index_code::IndexCodeTool,
             launch_sandbox_pod::LaunchSandboxPodTool, plan_mission::PlanMissionTool,
+            query_semantica_memory::QuerySemanticaMemoryTool,
             retrieve_context::RetrieveContextTool, run_tests::RunTestsTool,
             search_jira::SearchJiraTool, security_review::SecurityReviewTool,
             spec_kit_tasks_to_issues::SpecKitTasksToIssuesTool, spec_kit_tool::SpecKitTool,
@@ -363,6 +364,21 @@ impl McpServer {
         .await;
         self.add_tool(Box::new(RetrieveContextTool::new(r2r_client.clone())))
             .await;
+        let semantica_client_opt: Option<Arc<dyn factory_infrastructure::SemanticaClient>> =
+            std::env::var("SEMANTICA_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|url| {
+                    Arc::new(factory_infrastructure::HttpSemanticaClient::new(
+                        url,
+                        Some("factory-mcp-server".to_string()),
+                    )) as Arc<dyn factory_infrastructure::SemanticaClient>
+                });
+        self.add_tool(Box::new(QuerySemanticaMemoryTool::new(
+            semantica_client_opt,
+        )))
+        .await;
         self.add_tool(Box::new(IndexCodeTool::new(r2r_base_url.clone())))
             .await;
         self.add_tool(Box::new(SearchJiraTool::new(jira_client)))
