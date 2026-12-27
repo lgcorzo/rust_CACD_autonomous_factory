@@ -755,6 +755,94 @@ fn has_s3_endpoint_env() -> bool {
         .is_some_and(|v| !v.trim().is_empty())
 }
 
+/// Persists a workflow step output to MinIO (best-effort) so a replacement worker pod
+/// can recover cross-pod handoff state when `hatchet-sdk` `parent_output` fails.
+pub async fn persist_step_output(
+    mission_id: &str,
+    step: &str,
+    payload: &serde_json::Value,
+    ws_store: Option<&WorkspaceStore>,
+) {
+    if let Some(store) = ws_store
+        && let Err(e) = store.put_step_output(mission_id, step, payload).await
+    {
+        tracing::warn!(
+            mission_id = %mission_id,
+            step = %step,
+            error = %e,
+            "Failed to persist step output to MinIO; relying on Hatchet parent_output and local cache"
+        );
+    }
+}
+
+/// Resolves a step output using in-process cache first, then durable MinIO storage.
+pub async fn load_step_output_from_cache_or_store(
+    mission_id: &str,
+    step: &str,
+    local_cached: Option<serde_json::Value>,
+    ws_store: Option<&WorkspaceStore>,
+) -> Option<serde_json::Value> {
+    if local_cached.is_some() {
+        return local_cached;
+    }
+    if let Some(store) = ws_store {
+        match store.get_step_output(mission_id, step).await {
+            Ok(Some(val)) => {
+                tracing::info!(
+                    mission_id = %mission_id,
+                    step = %step,
+                    "Recovered step output from durable MinIO step store (cross-pod fallback)"
+                );
+                return Some(val);
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(
+                    mission_id = %mission_id,
+                    step = %step,
+                    error = %e,
+                    "Failed to read step output from MinIO fallback store"
+                );
+            }
+        }
+    }
+    None
+}
+
+/// Persists the latest post-execution / post-repair artifact list to MinIO.
+pub async fn persist_latest_artifacts(
+    mission_id: &str,
+    artifacts: &[(String, String)],
+    ws_store: Option<&WorkspaceStore>,
+) {
+    if artifacts.is_empty() {
+        return;
+    }
+    let items: Vec<serde_json::Value> = artifacts
+        .iter()
+        .map(|(path, content)| serde_json::json!({ "path": path, "content": content }))
+        .collect();
+    let payload = serde_json::json!({ "artifacts": items });
+    persist_step_output(mission_id, "latest-artifacts", &payload, ws_store).await;
+}
+
+/// Loads the latest artifacts from local in-process cache first, falling back to MinIO.
+pub async fn load_latest_artifacts_fallback(
+    mission_id: &str,
+    local_cached: Vec<(String, String)>,
+    ws_store: Option<&WorkspaceStore>,
+) -> Vec<(String, String)> {
+    if !local_cached.is_empty() {
+        return local_cached;
+    }
+    if let Some(val) =
+        load_step_output_from_cache_or_store(mission_id, "latest-artifacts", None, ws_store).await
+    {
+        return extract_delivery_artifacts(&val);
+    }
+    Vec::new()
+}
+
 async fn get_workspace_store(
     cell: &tokio::sync::OnceCell<Arc<WorkspaceStore>>,
 ) -> Option<Arc<WorkspaceStore>> {
@@ -1494,6 +1582,14 @@ pub fn create_mission_workflow_with_clients(
                     .write()
                     .await
                     .insert(mission_id.clone(), fetch_result.clone());
+                let ws_persist = get_workspace_store(&ws_cell).await;
+                persist_step_output(
+                    &mission_id,
+                    "repo-fetch",
+                    &fetch_result,
+                    ws_persist.as_deref(),
+                )
+                .await;
                 Ok(fetch_result)
             })
         })
@@ -1509,6 +1605,7 @@ pub fn create_mission_workflow_with_clients(
     let gh_client_plan = gh_client.clone();
     let stop_store_plan = shared_stop_store.clone();
     let mission_plan_cache_plan = mission_plan_cache.clone();
+    let ws_cell_plan = workspace_store_cell.clone();
     let plan_task = hatchet
         .task("rustant-plan", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_clone.clone();
@@ -1518,6 +1615,7 @@ pub fn create_mission_workflow_with_clients(
             let gh_client = gh_client_plan.clone();
             let stop_store = stop_store_plan.clone();
             let mission_plan_cache = mission_plan_cache_plan.clone();
+            let ws_cell = ws_cell_plan.clone();
             let mission_id = input
                 .mission_id
                 .clone()
@@ -1616,6 +1714,14 @@ pub fn create_mission_workflow_with_clients(
                     .write()
                     .await
                     .insert(mission_id.clone(), plan.clone());
+                let ws_persist = get_workspace_store(&ws_cell).await;
+                persist_step_output(
+                    &mission_id,
+                    "rustant-plan",
+                    &plan,
+                    ws_persist.as_deref(),
+                )
+                .await;
                 Ok(plan)
             })
         })
@@ -1664,17 +1770,26 @@ pub fn create_mission_workflow_with_clients(
                 let zeroclaw = ZeroClawAgent::new(mcp_client, aethalgard_client);
 
                 // Resolve local full-clone repository dir from Hatchet parent_output, in-process cache,
-                // local mission dir, or multi-node restore from MinIO base archive.
+                // durable MinIO step store, local mission dir, or multi-node restore from MinIO base archive.
+                let ws_store = get_workspace_store(&ws_cell).await;
                 let fetch_out = match ctx.parent_output("repo-fetch").await {
                     Ok(v) if v.get("local_repo_path").is_some() => v,
-                    _ => mission_fetch_cache
-                        .read()
+                    _ => {
+                        let local = mission_fetch_cache
+                            .read()
+                            .await
+                            .get(&mission_id)
+                            .cloned();
+                        load_step_output_from_cache_or_store(
+                            &mission_id,
+                            "repo-fetch",
+                            local,
+                            ws_store.as_deref(),
+                        )
                         .await
-                        .get(&mission_id)
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!({})),
+                        .unwrap_or_else(|| serde_json::json!({}))
+                    }
                 };
-                let ws_store = get_workspace_store(&ws_cell).await;
                 let default_repo_dir = mission_root_dir(&mission_id).join("repo");
                 let mut local_repo_dir: Option<PathBuf> = fetch_out["local_repo_path"]
                     .as_str()
@@ -1704,9 +1819,20 @@ pub fn create_mission_workflow_with_clients(
                     .publish_thought(&mission_id, "Starting coding phase...", "zeroclaw")
                     .await?;
 
-                // 1. Resolve SDD tasks from parent planning task output, in-process cache, or local specs
+                // 1. Resolve SDD tasks from parent planning task output, in-process cache, MinIO step store, or local specs
                 let parent_plan = ctx.parent_output("rustant-plan").await.ok();
-                let cached_plan = mission_plan_cache.read().await.get(&mission_id).cloned();
+                let local_plan = mission_plan_cache.read().await.get(&mission_id).cloned();
+                let cached_plan = if parent_plan.is_some() {
+                    local_plan
+                } else {
+                    load_step_output_from_cache_or_store(
+                        &mission_id,
+                        "rustant-plan",
+                        local_plan,
+                        ws_store.as_deref(),
+                    )
+                    .await
+                };
                 let mut sdd_tasks =
                     resolve_sdd_tasks_from_plan_output(parent_plan.as_ref(), cached_plan.as_ref());
 
@@ -2261,7 +2387,14 @@ pub fn create_mission_workflow_with_clients(
                     "local_repo_path": local_repo_dir.as_ref().map(|p| p.to_string_lossy().to_string()),
                 });
                 let extracted_for_cache = extract_delivery_artifacts(&result_val);
+                let ws_persist = get_workspace_store(&ws_cell).await;
                 if !extracted_for_cache.is_empty() {
+                    persist_latest_artifacts(
+                        &mission_id,
+                        &extracted_for_cache,
+                        ws_persist.as_deref(),
+                    )
+                    .await;
                     mission_artifacts
                         .write()
                         .await
@@ -2271,6 +2404,13 @@ pub fn create_mission_workflow_with_clients(
                     .write()
                     .await
                     .insert(mission_id.clone(), result_val.clone());
+                persist_step_output(
+                    &mission_id,
+                    "zeroclaw-execute",
+                    &result_val,
+                    ws_persist.as_deref(),
+                )
+                .await;
 
                 Ok(result_val)
             })
@@ -2289,6 +2429,7 @@ pub fn create_mission_workflow_with_clients(
     let gl_client_synth = gl_client.clone();
     let gh_client_synth = gh_client.clone();
     let mission_exec_cache_synth = mission_exec_cache.clone();
+    let ws_cell_synth = workspace_store_cell.clone();
     let synthesize_task = hatchet
         .task("fan-in-synthesize", move |input: MissionInput, ctx| {
             let mcp_client = mcp_client_synth.clone();
@@ -2297,20 +2438,31 @@ pub fn create_mission_workflow_with_clients(
             let gl_client = gl_client_synth.clone();
             let gh_client = gh_client_synth.clone();
             let mission_exec_cache = mission_exec_cache_synth.clone();
+            let ws_cell = ws_cell_synth.clone();
             let mission_id = input
                 .mission_id
                 .clone()
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
 
             Box::pin(async move {
+                let ws_store = get_workspace_store(&ws_cell).await;
                 let code_out = match ctx.parent_output("zeroclaw-execute").await {
                     Ok(v) if v.get("swarm_mode").is_some() || v.get("artifacts").is_some() => v,
-                    _ => mission_exec_cache
-                        .read()
+                    _ => {
+                        let local = mission_exec_cache
+                            .read()
+                            .await
+                            .get(&mission_id)
+                            .cloned();
+                        load_step_output_from_cache_or_store(
+                            &mission_id,
+                            "zeroclaw-execute",
+                            local,
+                            ws_store.as_deref(),
+                        )
                         .await
-                        .get(&mission_id)
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!({})),
+                        .unwrap_or_else(|| serde_json::json!({}))
+                    }
                 };
                 let swarm_mode = code_out["swarm_mode"].as_bool().unwrap_or(false);
                 let lane_outputs: Vec<LaneBranchInput> = code_out
@@ -2497,23 +2649,42 @@ pub fn create_mission_workflow_with_clients(
                     .publish_thought(&mission_id, "Starting validation phase...", "zeroclaw")
                     .await?;
 
+                let ws_store_opt = get_workspace_store(&ws_cell).await;
                 let fetch_out = match ctx.parent_output("repo-fetch").await {
                     Ok(v) if v.get("local_repo_path").is_some() => v,
-                    _ => mission_fetch_cache
-                        .read()
+                    _ => {
+                        let local = mission_fetch_cache
+                            .read()
+                            .await
+                            .get(&mission_id)
+                            .cloned();
+                        load_step_output_from_cache_or_store(
+                            &mission_id,
+                            "repo-fetch",
+                            local,
+                            ws_store_opt.as_deref(),
+                        )
                         .await
-                        .get(&mission_id)
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!({})),
+                        .unwrap_or_else(|| serde_json::json!({}))
+                    }
                 };
                 let exec_out = match ctx.parent_output("zeroclaw-execute").await {
                     Ok(v) if v.get("artifacts").is_some() => v,
-                    _ => mission_exec_cache
-                        .read()
+                    _ => {
+                        let local = mission_exec_cache
+                            .read()
+                            .await
+                            .get(&mission_id)
+                            .cloned();
+                        load_step_output_from_cache_or_store(
+                            &mission_id,
+                            "zeroclaw-execute",
+                            local,
+                            ws_store_opt.as_deref(),
+                        )
                         .await
-                        .get(&mission_id)
-                        .cloned()
-                        .unwrap_or_else(|| serde_json::json!({})),
+                        .unwrap_or_else(|| serde_json::json!({}))
+                    }
                 };
                 let touched_files: Vec<String> = exec_out["touched_files"]
                     .as_array()
@@ -2526,11 +2697,25 @@ pub fn create_mission_workflow_with_clients(
                 let exec_has_real_code = extract_delivery_artifacts(&exec_out)
                     .iter()
                     .any(|(p, _)| is_real_code_artifact(p));
-                let local_repo_dir = exec_out["local_repo_path"]
+                let mut local_repo_dir = exec_out["local_repo_path"]
                     .as_str()
                     .or_else(|| fetch_out["local_repo_path"].as_str())
                     .map(PathBuf::from)
                     .filter(|p| p.exists());
+                if local_repo_dir.is_none()
+                    && let Some(store) = ws_store_opt.as_ref()
+                {
+                    let restored_dir = mission_root_dir(&mission_id).join("repo");
+                    if let Ok(bytes) = store.get_mission_workspace(&mission_id).await
+                        && extract_archive_zst(&bytes, &restored_dir).is_ok()
+                    {
+                        tracing::info!(
+                            mission_id = %mission_id,
+                            "Re-hydrated mission workspace archive from MinIO on replacement pod"
+                        );
+                        local_repo_dir = Some(restored_dir);
+                    }
+                }
 
                 let mut format_checked = false;
                 if let Some(ref repo_dir) = local_repo_dir {
@@ -2541,7 +2726,6 @@ pub fn create_mission_workflow_with_clients(
                 let detected_test_cmd = fetch_out["toolchain"]["test_cmd"]
                     .as_str()
                     .unwrap_or("cargo test --offline");
-                let ws_store_opt = get_workspace_store(&ws_cell).await;
                 let lock_hash_opt = local_repo_dir
                     .as_ref()
                     .and_then(|repo_dir| compute_lockfile_hash(repo_dir, detected_lang));
@@ -2984,11 +3168,24 @@ pub fn create_mission_workflow_with_clients(
                             }
                             let extracted = extract_delivery_artifacts(&updated_exec);
                             if !extracted.is_empty() {
+                                persist_latest_artifacts(
+                                    &mission_id,
+                                    &extracted,
+                                    ws_store_opt.as_deref(),
+                                )
+                                .await;
                                 mission_artifacts
                                     .write()
                                     .await
                                     .insert(mission_id.clone(), extracted);
                             }
+                            persist_step_output(
+                                &mission_id,
+                                "zeroclaw-execute",
+                                &updated_exec,
+                                ws_store_opt.as_deref(),
+                            )
+                            .await;
                             mission_exec_cache
                                 .write()
                                 .await
@@ -3302,6 +3499,7 @@ pub fn create_mission_workflow_with_clients(
                                 let mut committed_evidence = false;
                                 let mut committed_real_code = false;
                                 let mut committed_paths: Vec<String> = Vec::new();
+                                let ws_store_deliv = get_workspace_store(&ws_cell).await;
                                 let cached_arts = mission_artifacts
                                     .write()
                                     .await
@@ -3315,28 +3513,51 @@ pub fn create_mission_workflow_with_clients(
                                     );
                                     cached_arts
                                 } else {
-                                    match ctx.parent_output("zeroclaw-execute").await {
-                                        Ok(exec_out) => {
-                                            let exec_keys: Vec<&str> = exec_out
-                                                .as_object()
-                                                .map(|m| m.keys().map(|k| k.as_str()).collect())
-                                                .unwrap_or_default();
-                                            let arts = extract_delivery_artifacts(&exec_out);
-                                            tracing::info!(
-                                                "[factory-deliver:{}] exec_out_keys={:?} delivery_arts={}",
-                                                mission_id,
-                                                exec_keys,
-                                                arts.len()
-                                            );
-                                            arts
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                "[factory-deliver:{}] parent_output(zeroclaw-execute) failed: {}",
-                                                mission_id,
-                                                e
-                                            );
-                                            Vec::new()
+                                    let minio_arts = load_latest_artifacts_fallback(
+                                        &mission_id,
+                                        Vec::new(),
+                                        ws_store_deliv.as_deref(),
+                                    )
+                                    .await;
+                                    if !minio_arts.is_empty() {
+                                        tracing::info!(
+                                            "[factory-deliver:{}] recovered {} latest artifact(s) from durable MinIO step store",
+                                            mission_id,
+                                            minio_arts.len()
+                                        );
+                                        minio_arts
+                                    } else {
+                                        match ctx.parent_output("zeroclaw-execute").await {
+                                            Ok(exec_out) => {
+                                                let exec_keys: Vec<&str> = exec_out
+                                                    .as_object()
+                                                    .map(|m| m.keys().map(|k| k.as_str()).collect())
+                                                    .unwrap_or_default();
+                                                let arts = extract_delivery_artifacts(&exec_out);
+                                                tracing::info!(
+                                                    "[factory-deliver:{}] exec_out_keys={:?} delivery_arts={}",
+                                                    mission_id,
+                                                    exec_keys,
+                                                    arts.len()
+                                                );
+                                                arts
+                                            }
+                                            Err(e) => {
+                                                tracing::warn!(
+                                                    "[factory-deliver:{}] parent_output(zeroclaw-execute) failed: {}; attempting MinIO zeroclaw-execute step output",
+                                                    mission_id,
+                                                    e
+                                                );
+                                                load_step_output_from_cache_or_store(
+                                                    &mission_id,
+                                                    "zeroclaw-execute",
+                                                    None,
+                                                    ws_store_deliv.as_deref(),
+                                                )
+                                                .await
+                                                .map(|v| extract_delivery_artifacts(&v))
+                                                .unwrap_or_default()
+                                            }
                                         }
                                     }
                                 };

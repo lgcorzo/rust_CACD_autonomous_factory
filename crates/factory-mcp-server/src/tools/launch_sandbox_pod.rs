@@ -271,7 +271,9 @@ pub fn build_workspace_pvc_spec(pvc_name: &str, namespace: &str) -> serde_json::
             "namespace": namespace,
             "labels": {
                 "app.kubernetes.io/part-of": "dark-gravity",
-                "app.kubernetes.io/component": "sandbox-workspace"
+                "app.kubernetes.io/component": "sandbox-workspace",
+                "dark-gravity.io/managed-by": "factory-mcp-server",
+                "dark-gravity.io/sandbox-ephemeral": "true"
             }
         },
         "spec": {
@@ -282,6 +284,25 @@ pub fn build_workspace_pvc_spec(pvc_name: &str, namespace: &str) -> serde_json::
                     "storage": "10Gi"
                 }
             }
+        }
+    })
+}
+
+/// Builds a Kubernetes strategic/merge patch setting a single Job `ownerReference`
+/// on an ephemeral sandbox PVC so Job TTL expiry automatically cascades PVC deletion.
+pub fn build_pvc_owner_ref_patch(job_name: &str, job_uid: &str) -> serde_json::Value {
+    serde_json::json!({
+        "metadata": {
+            "ownerReferences": [
+                {
+                    "apiVersion": "batch/v1",
+                    "kind": "Job",
+                    "name": job_name,
+                    "uid": job_uid,
+                    "controller": true,
+                    "blockOwnerDeletion": false
+                }
+            ]
         }
     })
 }
@@ -700,6 +721,7 @@ impl Tool for LaunchSandboxPodTool {
             Api::namespaced(client.clone(), &namespace);
 
         // Optional Stage 0: Hydrate workspace + warmed dependency cache onto ephemeral PVC
+        let mut hydrator_to_cleanup: Option<String> = None;
         if let (Some(ws), Some(pvc), Some(hjob_name)) = (
             workspace_spec.as_ref(),
             pvc_name.as_ref(),
@@ -711,9 +733,30 @@ impl Tool for LaunchSandboxPodTool {
 
             let hjob_json = build_hydrator_job_spec(hjob_name, pvc, &namespace, ws)?;
             let hjob: Job = serde_json::from_value(hjob_json)?;
-            if let Err(e) = jobs.create(&PostParams::default(), &hjob).await {
-                let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
-                return Err(e.into());
+            let created_hjob = match jobs.create(&PostParams::default(), &hjob).await {
+                Ok(j) => j,
+                Err(e) => {
+                    let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
+                    return Err(e.into());
+                }
+            };
+            if let Some(hjob_uid) = created_hjob.metadata.uid.as_deref() {
+                let patch = build_pvc_owner_ref_patch(hjob_name, hjob_uid);
+                if let Err(e) = pvcs
+                    .patch(
+                        pvc,
+                        &kube::api::PatchParams::default(),
+                        &kube::api::Patch::Merge(&patch),
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        pvc = %pvc,
+                        job = %hjob_name,
+                        error = %e,
+                        "Failed to attach hydrator Job ownerReference to sandbox PVC"
+                    );
+                }
             }
 
             let mut hydrate_ok = false;
@@ -745,9 +788,7 @@ impl Tool for LaunchSandboxPodTool {
                         }
                     }
                 }
-            }
-            let _ = jobs.delete(hjob_name, &DeleteParams::background()).await;
-            if !hydrate_ok {
+                let _ = jobs.delete(hjob_name, &DeleteParams::background()).await;
                 let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
                 anyhow::bail!(
                     "Sandbox workspace hydration job '{}' did not succeed. Logs:\n{}",
@@ -755,14 +796,44 @@ impl Tool for LaunchSandboxPodTool {
                     hydrate_logs
                 );
             }
+            // Defer deleting hydrator Job until PVC ownerReference is transferred to main test Job
+            hydrator_to_cleanup = Some(hjob_name.clone());
         }
 
         // Create Test Job (cleanup PVC unconditionally even if creation fails)
-        if let Err(e) = jobs.create(&PostParams::default(), &job).await {
-            if let Some(ref pvc) = pvc_name {
-                let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
+        let created_job = match jobs.create(&PostParams::default(), &job).await {
+            Ok(j) => j,
+            Err(e) => {
+                if let Some(ref hjob_name) = hydrator_to_cleanup {
+                    let _ = jobs.delete(hjob_name, &DeleteParams::background()).await;
+                }
+                if let Some(ref pvc) = pvc_name {
+                    let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
+                }
+                return Err(e.into());
             }
-            return Err(e.into());
+        };
+        if let (Some(pvc), Some(job_uid)) = (pvc_name.as_ref(), created_job.metadata.uid.as_deref())
+        {
+            let patch = build_pvc_owner_ref_patch(&job_name, job_uid);
+            if let Err(e) = pvcs
+                .patch(
+                    pvc,
+                    &kube::api::PatchParams::default(),
+                    &kube::api::Patch::Merge(&patch),
+                )
+                .await
+            {
+                tracing::warn!(
+                    pvc = %pvc,
+                    job = %job_name,
+                    error = %e,
+                    "Failed to transfer sandbox PVC ownerReference to main test Job"
+                );
+            }
+        }
+        if let Some(ref hjob_name) = hydrator_to_cleanup {
+            let _ = jobs.delete(hjob_name, &DeleteParams::background()).await;
         }
 
         // Wait for Job completion
@@ -833,7 +904,7 @@ impl Tool for LaunchSandboxPodTool {
         let mut observed_attestation = crate::sandbox::SandboxAttestation {
             cluster_id: std::env::var("CLUSTER_ID")
                 .ok()
-                .or_else(|| Some("microk8s-server.internal.lgcorzo".to_string())),
+                .or_else(|| Some("unconfigured-cluster".to_string())),
             node_name: None,
             job_name: Some(job_name.clone()),
             pod_name: None,
@@ -1004,5 +1075,29 @@ print("[ZeroClawAgent] Executing SDD task: Fix CodeCompilation error in lgcorzo/
         assert!(!sanitized.contains("cargo init"));
         assert!(sanitized.contains("Cargo.toml not found"));
         assert!(sanitized.contains("exit 1"));
+    }
+
+    #[test]
+    fn test_workspace_pvc_ephemeral_labels_and_owner_ref_patch() {
+        let pvc = build_workspace_pvc_spec("sandbox-ws-abc", "factory-sandboxes");
+        assert_eq!(
+            pvc["metadata"]["labels"]["dark-gravity.io/managed-by"],
+            "factory-mcp-server"
+        );
+        assert_eq!(
+            pvc["metadata"]["labels"]["dark-gravity.io/sandbox-ephemeral"],
+            "true"
+        );
+
+        let patch =
+            build_pvc_owner_ref_patch("sandbox-job-abc", "11111111-2222-3333-4444-555555555555");
+        let refs = patch["metadata"]["ownerReferences"].as_array().unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0]["apiVersion"], "batch/v1");
+        assert_eq!(refs[0]["kind"], "Job");
+        assert_eq!(refs[0]["name"], "sandbox-job-abc");
+        assert_eq!(refs[0]["uid"], "11111111-2222-3333-4444-555555555555");
+        assert_eq!(refs[0]["controller"], true);
+        assert_eq!(refs[0]["blockOwnerDeletion"], false);
     }
 }
