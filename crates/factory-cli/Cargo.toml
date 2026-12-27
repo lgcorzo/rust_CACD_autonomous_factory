@@ -36,3 +36,12 @@ futures-util = "0.3"
 k8s-openapi = { workspace = true, features = ["schemars"] }
 schemars = "1"
 serde_yaml = { workspace = true }
+axum = "0.8"
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+prost = { workspace = true }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

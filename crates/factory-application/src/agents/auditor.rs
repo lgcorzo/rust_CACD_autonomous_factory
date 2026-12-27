@@ -107,6 +107,14 @@ impl AuditorAgent {
             "x-vtags-cost_center",
             reqwest::header::HeaderValue::from_static("eu-rd-grants"),
         );
+        for (k, v) in factory_core::finops::finops_vtag_headers(mission_id, "auditor", None) {
+            if let (Ok(hn), Ok(hv)) = (
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                reqwest::header::HeaderValue::from_str(&v),
+            ) {
+                headers.insert(hn, hv);
+            }
+        }
 
         let http_client = reqwest::Client::builder()
             .default_headers(headers)

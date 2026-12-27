@@ -5,6 +5,7 @@ use rdkafka::config::ClientConfig;
 use rdkafka::consumer::{Consumer, StreamConsumer};
 use rdkafka::message::Message;
 
+pub mod attest_daemon;
 pub mod evidence;
 pub mod operator;
 
@@ -182,6 +183,21 @@ enum Commands {
 
         #[arg(long)]
         expected_commit: Option<String>,
+    },
+    /// Run the read-only node CRI gVisor runtime attestor daemon (AUD-010)
+    AttestDaemon {
+        #[arg(
+            long,
+            env = "CRI_SOCKET_PATH",
+            default_value = "/var/snap/microk8s/common/run/containerd.sock"
+        )]
+        socket_path: String,
+
+        #[arg(long, env = "ATTESTOR_BIND_ADDR", default_value = "0.0.0.0:9099")]
+        bind_addr: String,
+
+        #[arg(long, env = "ATTESTOR_AUTH_TOKEN")]
+        auth_token: String,
     },
 }
 
@@ -779,6 +795,13 @@ async fn main() -> anyhow::Result<()> {
                 states = state_count,
                 "All evidence records and requirement verification states passed contract and policy validation."
             );
+        }
+        Commands::AttestDaemon {
+            socket_path,
+            bind_addr,
+            auth_token,
+        } => {
+            attest_daemon::run_attest_daemon(socket_path, bind_addr, auth_token).await?;
         }
     }
 

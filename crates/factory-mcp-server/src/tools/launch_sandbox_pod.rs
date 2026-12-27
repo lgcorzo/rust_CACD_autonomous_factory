@@ -288,6 +288,68 @@ pub fn build_workspace_pvc_spec(pvc_name: &str, namespace: &str) -> serde_json::
     })
 }
 
+/// JSON response returned by the read-only node CRI runtime attestor (`AUD-010`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CriAttestationResponse {
+    pub pod_uid: String,
+    #[serde(default)]
+    pub pod_sandbox_id: Option<String>,
+    pub runtime_handler: String,
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub observed_at: Option<String>,
+}
+
+/// Queries the read-only node CRI runtime attestor for a live pod UID.
+/// Fails closed (returns `None`) on missing config, non-200 status, timeout, or UID mismatch.
+pub async fn fetch_cri_runtime_handler(
+    base_url: &str,
+    auth_token: Option<&str>,
+    pod_uid: &str,
+) -> Option<CriAttestationResponse> {
+    let base = base_url.trim().trim_end_matches('/');
+    if base.is_empty() || pod_uid.trim().is_empty() {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+    let url = format!("{base}/v1/attest/pod/{pod_uid}");
+    let mut req = client.get(&url);
+    if let Some(tok) = auth_token.map(str::trim).filter(|s| !s.is_empty()) {
+        req = req.bearer_auth(tok);
+    }
+    let resp = match req.send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            tracing::debug!(
+                status = %r.status(),
+                pod_uid = %pod_uid,
+                "CRI attestor returned non-success status"
+            );
+            return None;
+        }
+        Err(e) => {
+            tracing::debug!(error = %e, pod_uid = %pod_uid, "CRI attestor request failed");
+            return None;
+        }
+    };
+    let parsed: CriAttestationResponse = resp.json().await.ok()?;
+    if parsed.pod_uid != pod_uid || parsed.runtime_handler.trim().is_empty() {
+        tracing::warn!(
+            expected_uid = %pod_uid,
+            got_uid = %parsed.pod_uid,
+            handler = %parsed.runtime_handler,
+            "CRI attestor returned mismatched UID or empty runtime_handler"
+        );
+        return None;
+    }
+    Some(parsed)
+}
+
 /// Builds a Kubernetes strategic/merge patch setting a single Job `ownerReference`
 /// on an ephemeral sandbox PVC so Job TTL expiry automatically cascades PVC deletion.
 pub fn build_pvc_owner_ref_patch(job_name: &str, job_uid: &str) -> serde_json::Value {
@@ -836,9 +898,17 @@ impl Tool for LaunchSandboxPodTool {
             let _ = jobs.delete(hjob_name, &DeleteParams::background()).await;
         }
 
-        // Wait for Job completion
+        // Wait for Job completion while opportunistically observing live CRI runtime_handler
         let mut success = false;
         let mut logs = String::new();
+        let attestor_url = std::env::var("GVISOR_ATTESTOR_URL")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let attestor_token = std::env::var("GVISOR_ATTESTOR_TOKEN")
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        let mut observed_cri_handler: Option<CriAttestationResponse> = None;
+        let lp = ListParams::default().labels(&format!("job-name={}", job_name));
 
         let timeout_secs: u64 = std::env::var("SANDBOX_TIMEOUT_SECS")
             .ok()
@@ -847,6 +917,19 @@ impl Tool for LaunchSandboxPodTool {
 
         for _ in 0..timeout_secs {
             sleep(Duration::from_secs(1)).await;
+            if observed_cri_handler.is_none() {
+                if let Some(ref base_url) = attestor_url {
+                    if let Ok(plist) = pods.list(&lp).await {
+                        if let Some(uid) =
+                            plist.items.first().and_then(|p| p.metadata.uid.as_deref())
+                        {
+                            observed_cri_handler =
+                                fetch_cri_runtime_handler(base_url, attestor_token.as_deref(), uid)
+                                    .await;
+                        }
+                    }
+                }
+            }
             if let Ok(Some(j)) = jobs.get_opt(&job_name).await {
                 if let Some(status) = j.status {
                     if status.succeeded.unwrap_or(0) > 0 {
@@ -861,7 +944,6 @@ impl Tool for LaunchSandboxPodTool {
         }
 
         // Fetch logs and extract truthful observed pod facts (separating requested spec from observed runtime status)
-        let lp = ListParams::default().labels(&format!("job-name={}", job_name));
         let requested_image = job
             .spec
             .as_ref()
@@ -995,9 +1077,22 @@ impl Tool for LaunchSandboxPodTool {
                 }
             }
         }
+        // Final CRI attestor attempt if pod exited before the poll loop observed it
+        if observed_cri_handler.is_none() {
+            if let (Some(base_url), Some(uid)) =
+                (attestor_url.as_deref(), observed_runtime.pod_uid.as_deref())
+            {
+                observed_cri_handler =
+                    fetch_cri_runtime_handler(base_url, attestor_token.as_deref(), uid).await;
+            }
+        }
+        if let Some(ref cri) = observed_cri_handler {
+            observed_runtime.host_runtime_handler_observed = Some(cri.runtime_handler.clone());
+            observed_attestation.runtime_type = format!("cri_observed:{}", cri.runtime_handler);
+        }
         observed_attestation.observed_runtime = observed_runtime;
-        // Host runtime handler is not observable from the K8s Pod API; evaluation therefore
-        // records UNVERIFIED unless an independent node-level probe supplies it.
+        // Host runtime handler is only populated when an independent node-level CRI probe
+        // corroborated the pod UID; otherwise evaluation strictly records UNVERIFIED.
         observed_attestation.verified_checks =
             observed_attestation.evaluate_verification(Some(&job_name), 600);
 

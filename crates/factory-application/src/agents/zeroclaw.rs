@@ -571,14 +571,19 @@ impl ZeroClawAgent {
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(90))
             .build()?;
-        let mut req = client.post(&url).json(&json!({
+        let mut payload = json!({
             "model": model,
             "messages": [
                 { "role": "system", "content": system_prompt },
                 { "role": "user", "content": user_prompt }
             ],
             "temperature": 0.1
-        }));
+        });
+        factory_core::finops::attach_finops_metadata(&mut payload, mission_id, "zeroclaw", None);
+        let mut req = client.post(&url).json(&payload);
+        for (k, v) in factory_core::finops::finops_vtag_headers(mission_id, "zeroclaw", None) {
+            req = req.header(k, v);
+        }
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
         }

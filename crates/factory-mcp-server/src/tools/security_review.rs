@@ -66,8 +66,18 @@ impl SecurityReviewTool {
         let config = OpenAIConfig::new()
             .with_api_base(api_base)
             .with_api_key(api_key);
+        let mut headers = reqwest::header::HeaderMap::new();
+        for (k, v) in factory_core::finops::finops_vtag_headers("sast", "security_review", None) {
+            if let (Ok(hn), Ok(hv)) = (
+                reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                reqwest::header::HeaderValue::from_str(&v),
+            ) {
+                headers.insert(hn, hv);
+            }
+        }
         let http_client = reqwest::Client::builder()
             .timeout(request_timeout)
+            .default_headers(headers)
             .build()
             .unwrap_or_default();
 

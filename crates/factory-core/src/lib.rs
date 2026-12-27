@@ -6,6 +6,7 @@ use uuid::Uuid;
 pub mod config;
 pub mod error;
 pub mod executor;
+pub mod finops;
 pub mod security;
 pub mod security_policy;
 pub mod toolchain;
