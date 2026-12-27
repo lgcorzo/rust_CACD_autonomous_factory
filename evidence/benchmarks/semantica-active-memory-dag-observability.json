@@ -1,0 +1,147 @@
+{
+  "schema_version": "1.0",
+  "experiment_id": "EXP-2026-019",
+  "title": "Semantica Active Episodic Memory, MinIO-First Durability, Continuous Causal DAG, SpecKit Isolation & Prometheus Observability",
+  "generated_at": "2026-12-27T16:15:30Z",
+  "date_utc": "2026-12-27",
+  "control_plane_alias": "Internal GitOps Control Plane",
+  "fork_profile": "MAINTAINED_FORK_PROFILE",
+  "baseline_factory_image_sha": "3c88ec451655680e0e1a5f3a6f493490c7401ca2",
+  "wave2_causal_dag_sha": "7d639ca62c02849a65fc94c8b0a71ccaedcf3875",
+  "wave_b_active_memory_sha": "f0d2628e718af0e0df1881fd5624aff44032d6e3",
+  "hardening_prs": [
+    {
+      "repo": "lgcorzo/semantica",
+      "pr": 162,
+      "commit_sha": "2ccf8a28",
+      "url": "https://github.com/lgcorzo/semantica/pull/162",
+      "summary": "Aligned DARK_GRAVITY_MANIFEST.md (mission-input topic, runtime svc:semantica MinIO provenance vs static portal KG) while keeping fork upstream-clean."
+    },
+    {
+      "repo": "lgcorzo/lgcorzo.github.io",
+      "pr": 106,
+      "commit_sha": "9f2077a",
+      "url": "https://github.com/lgcorzo/lgcorzo.github.io/pull/106",
+      "summary": "Aligned ecosystem registry, evidence manifest, auditor docs, and rebuilt static knowledge graph."
+    },
+    {
+      "repo": "lgcorzo/rust_CACD_autonomous_factory",
+      "pr": 956,
+      "commit_sha": "7d639ca62c02849a65fc94c8b0a71ccaedcf3875",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/956",
+      "summary": "Wired fail-open 5-phase causal DAG across poller-daemon, rustant-planner, zeroclaw, zeroclaw-validator, rustant-reviewer, and factory-deliver."
+    },
+    {
+      "repo": "lgcorzo/rust_CACD_autonomous_factory",
+      "pr": 957,
+      "commit_sha": "f0d2628e718af0e0df1881fd5624aff44032d6e3",
+      "url": "https://github.com/lgcorzo/rust_CACD_autonomous_factory/pull/957",
+      "summary": "Fixed Aethalgard SEMANTICA_ENDPOINT->SEMANTICA_URL fallback, added query_memory + deep ProvenanceReport fields, wired active memory recall + failure guardrails + pre-PR provenance embedding, added query_semantica_memory MCP tool, and isolated SpecKit CLI init per mission_id."
+    }
+  ],
+  "durability_and_chaos_drills": {
+    "storage_architecture": "3-tier MinIO-first (7-day RAM hot window -> 2Gi SQLite WAL PVC crash buffer -> MinIO s3://semantica-provenance durable source of truth)",
+    "kafka_wire_fix": "Fetch v4 (>iqi) packing + ListOffsets v1 earliest offset discovery across 6 partitions of agent-thought",
+    "unit_tests_passed": 7,
+    "unit_tests_total": 7,
+    "chaos_drill_1_pod_delete_sqlite_wal": {
+      "restored_sqlite_nodes": 1318,
+      "restored_active_nodes": 1171,
+      "kafka_offsets_preserved": true,
+      "kafka_errors_total": 0,
+      "duplicates": 0
+    },
+    "chaos_drill_2_cold_empty_db_minio_bootstrap": {
+      "bootstrapped_nodes": 1318,
+      "bootstrapped_kafka_offsets": 6,
+      "source_bucket": "s3://semantica-provenance"
+    }
+  },
+  "live_missions": {
+    "causal_dag_mission": {
+      "mission_id": "lgcorzo-fastapi-autogen-team-309",
+      "issue_number": 309,
+      "pr_number": 310,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/310",
+      "merged_sha": "1049b36",
+      "ci_checks_green": "5/5",
+      "offline_gvisor_tests_passed": 51,
+      "active_edges_before": 0,
+      "active_edges_after": 5,
+      "minio_exports_before": 1,
+      "minio_exports_after": 4,
+      "kafka_events_delta": 11,
+      "kafka_errors_total": 0,
+      "dag_continuous": true,
+      "is_valid": true,
+      "phases_present": ["ingest", "plan", "execute", "validate", "review", "deliver"],
+      "broken_edges_count": 0
+    },
+    "active_memory_recall_mission": {
+      "mission_id": "lgcorzo-fastapi-autogen-team-311",
+      "issue_number": 311,
+      "pr_number": 312,
+      "pr_url": "https://github.com/lgcorzo/fastapi-autogen-team/pull/312",
+      "merged_sha": "4a3ba009a27e32b25964e654009760d568255fd1",
+      "target_file": "src/interface/http/middleware.rs",
+      "ci_checks_green": "5/5",
+      "worker_memory_hits_logged": 6,
+      "worker_total_matched_logged": 7,
+      "mcp_smoke_test_tools_count": 18,
+      "mcp_smoke_test_tool_present": true,
+      "mcp_smoke_test_total_matched": 6,
+      "mcp_smoke_test_top_hit": "exec-lgcorzo-fastapi-autogen-team-309",
+      "metrics_before": {
+        "active_nodes": 1188,
+        "active_edges": 5,
+        "sqlite_persisted_nodes": 1335,
+        "sqlite_persisted_edges": 5,
+        "kafka_events_ingested_total": 1329,
+        "kafka_errors_total": 0,
+        "minio_exports_total": 4,
+        "minio_export_errors_total": 0,
+        "memory_queries_total": 0,
+        "memory_hits_total": 0
+      },
+      "metrics_after": {
+        "active_nodes": 1205,
+        "active_edges": 10,
+        "sqlite_persisted_nodes": 1352,
+        "sqlite_persisted_edges": 10,
+        "kafka_events_ingested_total": 1340,
+        "kafka_errors_total": 0,
+        "minio_exports_total": 7,
+        "minio_export_errors_total": 0,
+        "memory_queries_total": 2,
+        "memory_hits_total": 2,
+        "ram_usage_ratio": 0.0738
+      },
+      "pre_pr_provenance_embedded": true,
+      "pre_pr_edge_count": 4,
+      "post_delivery_edge_count": 5,
+      "dag_continuous": true,
+      "is_valid": true,
+      "phases_present": ["ingest", "plan", "execute", "validate", "review", "deliver"],
+      "broken_edges_count": 0,
+      "policy_violations": 0,
+      "orphan_sandbox_resources": 0
+    }
+  },
+  "observability": {
+    "prometheus_target_health": "up",
+    "prometheus_scrape_pool": "serviceMonitor/monitoring/semantica/0",
+    "prometheus_live_memory_hits_value": 2,
+    "prometheus_alerts_loaded": [
+      "SemanticaDown",
+      "SemanticaKafkaIngestionErrors",
+      "SemanticaMinioExportErrors",
+      "SemanticaHighMemoryRatio"
+    ],
+    "firing_alerts": 0
+  },
+  "limitations": [
+    "Single-node Kubernetes lab cluster; lightweight rule-based provenance/memory engine intentionally kept separate from upstream lgcorzo/semantica library under MAINTAINED_FORK_PROFILE (Option 3A).",
+    "R2R endpoint was transiently unreachable during mission #311 planning; Semantica active episodic memory cleanly supplied context fallback (6 hits).",
+    "Evidence file embedded in PR #312 reflects the 4 pre-delivery causal edges (ingest through review); the 5th edge (deliver) is recorded immediately after PR creation."
+  ]
+}
