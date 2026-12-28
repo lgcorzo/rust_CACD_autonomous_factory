@@ -297,7 +297,15 @@ async fn main() -> anyhow::Result<()> {
 
             tracing::info!("Starting Dark Gravity Native Outbound Poller Daemon...");
 
-            let github_token = std::env::var("GITHUB_API_TOKEN").unwrap_or_default();
+            let github_token =
+                if let Some(app_cfg) = factory_infrastructure::GitHubAppConfig::from_env()? {
+                    let provider = factory_infrastructure::GitHubAppTokenProvider::new(app_cfg)?;
+                    let tok = provider.get_installation_token().await?;
+                    tracing::info!("Authenticated GitHub client via GitHub App installation token");
+                    tok.as_str().to_string()
+                } else {
+                    std::env::var("GITHUB_API_TOKEN").unwrap_or_default()
+                };
             let gitlab_token = std::env::var("GITLAB_API_TOKEN").unwrap_or_default();
             let gitlab_url =
                 std::env::var("GITLAB_URL").unwrap_or_else(|_| "https://gitlab.com".to_string());
