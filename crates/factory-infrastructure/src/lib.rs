@@ -24,6 +24,7 @@ pub mod cursor_store;
 pub mod finops_stop_store;
 pub mod git_poller;
 pub mod github;
+pub mod github_app;
 pub mod gitlab;
 pub mod jira;
 pub mod kafka;
@@ -52,6 +53,7 @@ pub use workspace_store::{
 #[cfg(any(test, feature = "test-utils"))]
 pub use github::MockGithubClient;
 pub use github::{GithubClient, GithubIssue, HttpGithubClient};
+pub use github_app::{GitHubAppConfig, GitHubAppTokenProvider};
 
 #[cfg(any(test, feature = "test-utils"))]
 pub use semantica::MockSemanticaClient;
