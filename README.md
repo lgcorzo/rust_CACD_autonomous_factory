@@ -10,7 +10,7 @@
 
 Kubernetes-native, Continuous Agentic / Continuous Deployment (CA/CD) orchestrator in Rust that replaces ad-hoc *"vibe coding"* with **Spec-Driven Orchestration** (`spec-kit` + `speckit-superpowers-bridge`), **deterministic testing** inside `gVisor` (`runsc`) sandboxes, and strict **Human-in-the-Loop (HITL)** review before a single line of code is merged.
 
-**Status (`checked 2026-12-08`, `main` at `388c43fa`):** `Live observed` on single-node lab cluster (`v0.3.4`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
+**Status (`checked 2026-12-28`, `main` at `28e8d59c`):** `Live observed` on single-node lab cluster (`v0.3.5`, tag commit `0f122f4b`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
 
 ## What / Why / Status
 - **What:** A 5-crate Rust workspace (`factory-core`, `factory-application`, `factory-mcp-server`, `factory-infrastructure`, `factory-cli`) executing **5 durable Hatchet steps after Kafka ingestion (6 stages end to end)** with **Spec-Driven Development (SDD)** task-wave planning (`partition_execution_waves()`).
