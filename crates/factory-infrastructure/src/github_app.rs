@@ -34,8 +34,8 @@ impl GitHubAppConfig {
             .context("GITHUB_APP_INSTALLATION_ID must be set when GITHUB_APP_ID is set")?;
         let private_key_pem = std::env::var("GITHUB_APP_PRIVATE_KEY")
             .context("GITHUB_APP_PRIVATE_KEY must be set when GITHUB_APP_ID is set")?;
-        let api_base_url = std::env::var("GITHUB_API_URL")
-            .unwrap_or_else(|_| DEFAULT_GITHUB_API_BASE.to_string());
+        let api_base_url =
+            std::env::var("GITHUB_API_URL").unwrap_or_else(|_| DEFAULT_GITHUB_API_BASE.to_string());
 
         Ok(Some(Self {
             app_id,
