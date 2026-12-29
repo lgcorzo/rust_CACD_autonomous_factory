@@ -373,3 +373,60 @@ async fn test_develop_task_lane_input_output_backward_compat_and_checkpoint() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn test_worktree_manager_concurrent_distinct_instances_and_reprovision_no_race() {
+    let base = TempDirGuard::new("swarm-wt-distinct-race");
+    let repo_dir = base.path().join("repo");
+    let wt_root = base.path().join("worktrees");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    init_test_git_repo(&repo_dir);
+
+    let mission_id = "mission-swarm-distinct";
+    let mut join_set = tokio::task::JoinSet::new();
+    for i in 1..=6 {
+        let repo_clone = repo_dir.clone();
+        let wt_clone = wt_root.clone();
+        join_set.spawn(async move {
+            let manager = WorktreeManager::new(&repo_clone, &wt_clone);
+            let lane_id = format!("lane-{i}");
+            manager
+                .provision_lane_worktree(mission_id, &lane_id, Some("main"))
+                .await
+        });
+    }
+
+    let mut distinct_paths = std::collections::HashSet::new();
+    while let Some(res) = join_set.join_next().await {
+        let wt = res
+            .expect("spawned task must not panic")
+            .expect("concurrent distinct-instance worktree provisioning must succeed");
+        assert!(
+            distinct_paths.insert(wt.path),
+            "every provisioned lane must have a unique path"
+        );
+    }
+    assert_eq!(distinct_paths.len(), 6);
+
+    // Re-provisioning an existing lane must prune and recreate without deadlocking.
+    let manager = WorktreeManager::new(&repo_dir, &wt_root);
+    let reprovisioned = manager
+        .provision_lane_worktree(mission_id, "lane-1", Some("main"))
+        .await
+        .expect("re-provisioning existing lane must succeed without deadlock");
+    assert_eq!(
+        reprovisioned.branch_name,
+        "swarm/mission-swarm-distinct/lane-1"
+    );
+    assert!(reprovisioned.path.exists());
+
+    let pruned = manager.prune_mission_worktrees(mission_id).await.unwrap();
+    assert_eq!(pruned, 6);
+    assert!(
+        manager
+            .list_mission_worktrees(mission_id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
