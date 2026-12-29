@@ -10,12 +10,12 @@
 
 Kubernetes-native, Continuous Agentic / Continuous Deployment (CA/CD) orchestrator in Rust that replaces ad-hoc *"vibe coding"* with **Spec-Driven Orchestration** (`spec-kit` + `speckit-superpowers-bridge`), **deterministic testing** inside `gVisor` (`runsc`) sandboxes, and strict **Human-in-the-Loop (HITL)** review before a single line of code is merged.
 
-**Status (`checked 2026-12-28`, `main` at `28e8d59c`):** `Live observed` on single-node lab cluster (`v0.3.5`, tag commit `0f122f4b`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
+**Status (`checked 2026-12-29`, `main` at `5f0a1479`):** `Live observed` on single-node lab cluster (`v0.3.5`, tag commit `0f122f4b`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
 
 ## What / Why / Status
 - **What:** A 5-crate Rust workspace (`factory-core`, `factory-application`, `factory-mcp-server`, `factory-infrastructure`, `factory-cli`) executing **5 durable Hatchet steps after Kafka ingestion (6 stages end to end)** with **Spec-Driven Development (SDD)** task-wave planning (`partition_execution_waves()`).
 - **Why:** Prevent machine-speed technical debt by enforcing spec-driven orchestration, deterministic testing and security checkpoints, `gVisor` (`runsc`) execution boundaries, and strict Human-in-the-Loop (HITL) merge gates.
-- **Status:** Core 5-step Hatchet DAG and `gVisor` resource clamping are `Live observed`; portfolio-wide autonomous rollout across 66 repositories and multi-node chaos/soak drills remain `Designed` / experimental.
+- **Status:** Core 5-step Hatchet DAG and `gVisor` resource clamping are `Live observed`; portfolio-wide autonomous rollout across 63 public repositories and multi-node chaos/soak drills remain `Designed` / experimental.
 
 ## Architecture
 
@@ -43,7 +43,7 @@ cargo test --workspace
 
 ## Portfolio Execution Model: 5 Sequential Waves (Spec 004)
 
-To avoid dependency drift, cluster contention, and unreviewed parallel churn across **66 public repositories** (`64` active: `22` original + `42` maintained forks, plus `2` archived: `lgcorzo/kes` and `lgcorzo/devops_job_shop_scheduling`), Dark Gravity organizes the portfolio into 5 prioritized rollout waves (`Designed` / experimental portfolio model; task-level SDD execution waves within a mission are implemented in Rust via `partition_execution_waves()`, while end-to-end autonomous management of all 66 repositories remains experimental):
+To avoid dependency drift, cluster contention, and unreviewed parallel churn across **63 public repositories** (`61` active: `20` non-fork [original + derived mirrors] + `41` maintained forks, plus `2` archived: `lgcorzo/kes` and `lgcorzo/devops_job_shop_scheduling`), Dark Gravity organizes the portfolio into 5 prioritized rollout waves (`Designed` / experimental portfolio model; task-level SDD execution waves within a mission are implemented in Rust via `partition_execution_waves()`, while end-to-end autonomous management of all 63 public repositories remains experimental):
 
 | Wave | Scope | Role in Portfolio |
 | :--- | :--- | :--- |
