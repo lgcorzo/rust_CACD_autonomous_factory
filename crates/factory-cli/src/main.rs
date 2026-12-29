@@ -108,6 +108,10 @@ enum Commands {
 
         #[arg(long, default_value = "admin")]
         r2r_pwd: String,
+
+        /// Return explicit OSR_STATUS=SKIPPED (exit 0) when R2R is unreachable (local dev only)
+        #[arg(long, default_value_t = false)]
+        allow_skip_if_unreachable: bool,
     },
     /// Run Outbound Poller daemon
     Poller {
@@ -602,6 +606,7 @@ async fn main() -> anyhow::Result<()> {
             r2r_url,
             r2r_user,
             r2r_pwd,
+            allow_skip_if_unreachable,
         } => {
             tracing::info!("Starting OSR verification against R2R...");
             use factory_infrastructure::r2r::R2rClient;
@@ -611,11 +616,20 @@ async fn main() -> anyhow::Result<()> {
             let context = match r2r_client.search("documentation sync state").await {
                 Ok(c) => c,
                 Err(e) => {
-                    tracing::warn!(
-                        "Failed to connect to R2R ({}). Skipping OSR verification in CI.",
+                    if allow_skip_if_unreachable {
+                        tracing::warn!(
+                            "OSR_STATUS=SKIPPED: R2R unreachable ({}). Explicit --allow-skip-if-unreachable set.",
+                            e
+                        );
+                        println!("OSR_STATUS=SKIPPED");
+                        std::process::exit(0);
+                    }
+                    tracing::error!(
+                        "OSR_STATUS=FAIL: Failed to connect to R2R ({}). Failing closed.",
                         e
                     );
-                    std::process::exit(0);
+                    println!("OSR_STATUS=FAIL");
+                    std::process::exit(1);
                 }
             };
             let r2r_text = serde_json::to_string(&context).unwrap_or_default();
@@ -634,10 +648,18 @@ async fn main() -> anyhow::Result<()> {
             let osr = factory_application::utils::osr::calculate_osr(&wiki_content, &r2r_text);
 
             if osr <= 0.05 {
-                tracing::info!("OSR validation passed with {}%", osr * 100.0);
+                tracing::info!(
+                    "OSR_STATUS=PASS: OSR validation passed with {}%",
+                    osr * 100.0
+                );
+                println!("OSR_STATUS=PASS");
                 std::process::exit(0);
             } else {
-                tracing::error!("OSR validation failed with {}%", osr * 100.0);
+                tracing::error!(
+                    "OSR_STATUS=FAIL: OSR validation failed with {}%",
+                    osr * 100.0
+                );
+                println!("OSR_STATUS=FAIL");
                 std::process::exit(1);
             }
         }
