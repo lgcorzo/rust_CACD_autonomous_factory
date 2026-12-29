@@ -3,7 +3,7 @@
   "audit_id": "DG-RVP-013",
   "collected_at": "2026-11-09T21:12:05Z",
   "cluster": {
-    "node_name": "server.internal.lgcorzo",
+    "node_name": "lab-node-01.redacted",
     "microk8s_version": "v1.31.14",
     "containerd_version": "v1.6.28 (with containerd-shim-runsc-v1 v2.1.5+unknown compatibility wrapper)",
     "runsc_version": "release-20261019.0",
@@ -51,8 +51,8 @@
         "job_uid": "931b7fd4-f100-4e50-b917-5a9e621f8e31",
         "pod_name": "audit-verify-gvisor-rust-013-mjv54",
         "pod_uid": "4631d53c-095d-4699-a3dc-8c06de3b2f02",
-        "node_name": "server.internal.lgcorzo",
-        "pod_ip": "10.1.35.26",
+        "node_name": "lab-node-01.redacted",
+        "pod_ip": "REDACTED_POD_IP",
         "runtime_class_name": "gvisor",
         "container_id": "containerd://6d28b823ae7dea3163c4138fc23018cbd56352b21113801000fa25a2fa991ffd",
         "image_digest": "docker.io/library/rust@sha256:9f841bbe9e7d8e37ceb96ed907265a3a0df7f44e3737d0b100e7907a679acb36",
@@ -78,8 +78,8 @@
           "factory-deliver/58a28b45-e2f7-46bb-a102-d67df78246e2"
         ],
         "validation_sandbox_attestation": {
-          "cluster_id": "microk8s-server.internal.lgcorzo",
-          "node_name": "server.internal.lgcorzo",
+          "cluster_id": "microk8s-lab-node-01.redacted",
+          "node_name": "lab-node-01.redacted",
           "job_name": "sandbox-job-a68ab421",
           "pod_name": "sandbox-job-a68ab421-mmzwz",
           "pod_uid": "af7316c2-e003-4110-b9f3-1117992cf4e3",
@@ -107,7 +107,7 @@
             ]
           },
           "observed_runtime": {
-            "node_name": "server.internal.lgcorzo",
+            "node_name": "lab-node-01.redacted",
             "pod_name": "sandbox-job-a68ab421-mmzwz",
             "pod_uid": "af7316c2-e003-4110-b9f3-1117992cf4e3",
             "pod_phase": "Succeeded",

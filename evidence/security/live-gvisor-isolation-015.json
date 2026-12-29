@@ -2,7 +2,7 @@
   "collection_timestamp": "2026-11-10T08:01:39.085711+00:00",
   "kubernetes_cluster": {
     "cluster_name": "microk8s-cluster",
-    "node_name": "server.internal.lgcorzo",
+    "node_name": "lab-node-01.redacted",
     "server_version": "v1.31.14",
     "kubelet_version": "v1.31.14",
     "container_runtime": "containerd://1.6.28",
@@ -87,7 +87,7 @@
       ],
       "dnsPolicy": "ClusterFirst",
       "enableServiceLinks": true,
-      "nodeName": "server.internal.lgcorzo",
+      "nodeName": "lab-node-01.redacted",
       "overhead": {
         "cpu": "100m",
         "memory": "35Mi"
@@ -229,17 +229,17 @@
           ]
         }
       ],
-      "hostIP": "192.168.2.45",
+      "hostIP": "REDACTED_HOST_IP",
       "hostIPs": [
         {
-          "ip": "192.168.2.45"
+          "ip": "REDACTED_HOST_IP"
         }
       ],
       "phase": "Succeeded",
-      "podIP": "10.1.34.170",
+      "podIP": "REDACTED_POD_IP",
       "podIPs": [
         {
-          "ip": "10.1.34.170"
+          "ip": "REDACTED_POD_IP"
         }
       ],
       "qosClass": "BestEffort",
@@ -248,13 +248,13 @@
   },
   "probe_execution_log": "[PROBE-OUTPUT]\nfactory-cli 0.1.0\nLinux test-factory-image-probe-977 4.19.0-gvisor #1 SMP Sun Jan 10 15:06:54 PST 2016 x86_64 GNU/Linux\n",
   "containerd_journal_runsc_lines": [
-    "Nov 10 08:59:35 server.internal.lgcorzo microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:35.538081747+01:00\" level=info msg=\"CreateContainer within sandbox \\\"ff9795669b93478bd51ce73dedec453bf2bc35ba782a1a1636dbaa2ff49f8345\\\" for &ContainerMetadata{Name:factory-probe,Attempt:0,} returns container id \\\"bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\\\"\"",
-    "Nov 10 08:59:35 server.internal.lgcorzo microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:35.604897258+01:00\" level=info msg=\"StartContainer for \\\"bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\\\"\"",
-    "Nov 10 08:59:36 server.internal.lgcorzo microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:36.233931319+01:00\" level=info msg=\"StartContainer for \\\"bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\\\" returns successfully\"",
-    "Nov 10 08:59:36 server.internal.lgcorzo microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:36.869682704+01:00\" level=info msg=\"shim disconnected\" id=bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0",
-    "Nov 10 08:59:36 server.internal.lgcorzo microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:36.869727094+01:00\" level=warning msg=\"cleaning up after shim disconnected\" id=bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0 namespace=k8s.io",
-    "Nov 10 08:59:36 server.internal.lgcorzo microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:36.881628816+01:00\" level=error msg=\"collecting metrics for bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\" error=\"cannot stat a stopped container/process: unknown\"",
-    "Nov 10 08:59:38 server.internal.lgcorzo microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:38.695800682+01:00\" level=info msg=\"Container to stop \\\"bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\\\" must be in running or unknown state, current state \\\"CONTAINER_EXITED\\\"\""
+    "Nov 10 08:59:35 lab-node-01.redacted microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:35.538081747+01:00\" level=info msg=\"CreateContainer within sandbox \\\"ff9795669b93478bd51ce73dedec453bf2bc35ba782a1a1636dbaa2ff49f8345\\\" for &ContainerMetadata{Name:factory-probe,Attempt:0,} returns container id \\\"bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\\\"\"",
+    "Nov 10 08:59:35 lab-node-01.redacted microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:35.604897258+01:00\" level=info msg=\"StartContainer for \\\"bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\\\"\"",
+    "Nov 10 08:59:36 lab-node-01.redacted microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:36.233931319+01:00\" level=info msg=\"StartContainer for \\\"bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\\\" returns successfully\"",
+    "Nov 10 08:59:36 lab-node-01.redacted microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:36.869682704+01:00\" level=info msg=\"shim disconnected\" id=bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0",
+    "Nov 10 08:59:36 lab-node-01.redacted microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:36.869727094+01:00\" level=warning msg=\"cleaning up after shim disconnected\" id=bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0 namespace=k8s.io",
+    "Nov 10 08:59:36 lab-node-01.redacted microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:36.881628816+01:00\" level=error msg=\"collecting metrics for bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\" error=\"cannot stat a stopped container/process: unknown\"",
+    "Nov 10 08:59:38 lab-node-01.redacted microk8s.daemon-containerd[73608]: time=\"2026-11-10T08:59:38.695800682+01:00\" level=info msg=\"Container to stop \\\"bdf8d5ce2b405ac83ea9dd12df1d426cba072043d1d776b4947ca9a89f3faaa0\\\" must be in running or unknown state, current state \\\"CONTAINER_EXITED\\\"\""
   ],
   "attestation": {
     "requested": {
@@ -272,7 +272,7 @@
       }
     },
     "observed": {
-      "node": "server.internal.lgcorzo",
+      "node": "lab-node-01.redacted",
       "kubernetes_reconciled_version": "v1.31.14",
       "pod_name": "test-factory-image-probe-977",
       "pod_uid": "7c197cd1-a01a-4f34-b34b-7085f4b73c6f",
@@ -281,7 +281,7 @@
       "runtime_class_assigned": "gvisor",
       "kernel_uname": "Linux test-factory-image-probe-977 4.19.0-gvisor #1 SMP Sun Jan 10 15:06:54 PST 2016 x86_64 GNU/Linux",
       "exit_code": 0,
-      "host_kernel_contrast": "Linux server.internal.lgcorzo 6.17.0-14-generic #14-Ubuntu SMP PREEMPT_DYNAMIC",
+      "host_kernel_contrast": "Linux lab-node-01.redacted 6.17.0-14-generic #14-Ubuntu SMP PREEMPT_DYNAMIC",
       "node_runtime_handler_invoked": "/usr/bin/runsc (containerd runsc v1 worker)"
     },
     "verified_checks": {
