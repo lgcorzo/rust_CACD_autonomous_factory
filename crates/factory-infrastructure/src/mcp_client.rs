@@ -1,6 +1,6 @@
 use anyhow::anyhow;
 use reqwest::Client;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 #[cfg_attr(any(test, feature = "test-utils"), mockall::automock)]

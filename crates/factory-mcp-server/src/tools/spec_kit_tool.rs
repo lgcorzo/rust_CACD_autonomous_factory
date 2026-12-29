@@ -2,7 +2,7 @@ use crate::protocol::CallToolResult;
 use crate::tools::Tool;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,21 +52,20 @@ impl MockSpecProvider {
 
     fn determine_writable_base_dir() -> std::path::PathBuf {
         // Check if current directory is writable by attempting to test a temporary file or check permissions
-        if let Ok(metadata) = std::fs::metadata(".") {
-            if !metadata.permissions().readonly() {
-                // Double check by attempting a small test or checking if we can write
-                if tokio::runtime::Handle::try_current().is_ok() || true {
-                    if let Ok(temp_test) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .truncate(true)
-                        .write(true)
-                        .open(".test_write_perm")
-                    {
-                        drop(temp_test);
-                        let _ = std::fs::remove_file(".test_write_perm");
-                        return std::path::PathBuf::from(".");
-                    }
-                }
+        if let Ok(metadata) = std::fs::metadata(".")
+            && !metadata.permissions().readonly()
+        {
+            // Double check by attempting a small test or checking if we can write
+            if (tokio::runtime::Handle::try_current().is_ok() || true)
+                && let Ok(temp_test) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(true)
+                    .write(true)
+                    .open(".test_write_perm")
+            {
+                drop(temp_test);
+                let _ = std::fs::remove_file(".test_write_perm");
+                return std::path::PathBuf::from(".");
             }
         }
         // Fall back to /tmp or system temp directory
@@ -106,10 +105,10 @@ pub fn sanitize_mission_workdir_segment(raw: &str) -> Option<String> {
 
 pub fn resolve_spec_workdir(base_dir: &std::path::Path, args: &[String]) -> std::path::PathBuf {
     for arg in args {
-        if let Some(raw_id) = arg.strip_prefix("--mission-id=") {
-            if let Some(seg) = sanitize_mission_workdir_segment(raw_id) {
-                return base_dir.join("speckit-missions").join(seg);
-            }
+        if let Some(raw_id) = arg.strip_prefix("--mission-id=")
+            && let Some(seg) = sanitize_mission_workdir_segment(raw_id)
+        {
+            return base_dir.join("speckit-missions").join(seg);
         }
     }
     base_dir.to_path_buf()
@@ -339,12 +338,11 @@ impl Tool for SpecKitTool {
             })
             .unwrap_or_default();
 
-        if let Some(mid) = params.get("mission_id").and_then(|v| v.as_str()) {
-            if !args.iter().any(|a| a.starts_with("--mission-id=")) {
-                if let Some(sanitized) = sanitize_mission_workdir_segment(mid) {
-                    args.push(format!("--mission-id={}", sanitized));
-                }
-            }
+        if let Some(mid) = params.get("mission_id").and_then(|v| v.as_str())
+            && !args.iter().any(|a| a.starts_with("--mission-id="))
+            && let Some(sanitized) = sanitize_mission_workdir_segment(mid)
+        {
+            args.push(format!("--mission-id={}", sanitized));
         }
 
         match self.invoke_spec_kit(command, args).await {
@@ -481,18 +479,22 @@ mod tests {
         );
         r1.unwrap();
         r2.unwrap();
-        assert!(base
-            .join("speckit-missions/mission-alpha/.specify/init-options.json")
-            .exists());
-        assert!(base
-            .join("speckit-missions/mission-beta/.specify/init-options.json")
-            .exists());
-        assert!(base
-            .join("speckit-missions/mission-alpha/specs/spec.md")
-            .exists());
-        assert!(base
-            .join("speckit-missions/mission-beta/specs/spec.md")
-            .exists());
+        assert!(
+            base.join("speckit-missions/mission-alpha/.specify/init-options.json")
+                .exists()
+        );
+        assert!(
+            base.join("speckit-missions/mission-beta/.specify/init-options.json")
+                .exists()
+        );
+        assert!(
+            base.join("speckit-missions/mission-alpha/specs/spec.md")
+                .exists()
+        );
+        assert!(
+            base.join("speckit-missions/mission-beta/specs/spec.md")
+                .exists()
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

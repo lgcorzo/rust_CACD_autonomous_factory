@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use factory_infrastructure::workspace_store::sha256_hex;
 use factory_infrastructure::{
-    AstCacheMetadata, S3Storage, WorkspaceKeyLayout, WorkspaceStore, DEFAULT_WORKSPACE_BUCKET,
+    AstCacheMetadata, DEFAULT_WORKSPACE_BUCKET, S3Storage, WorkspaceKeyLayout, WorkspaceStore,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -38,15 +38,15 @@ impl FaultInjectingS3 {
 #[async_trait]
 impl S3Storage for FaultInjectingS3 {
     async fn put_object(&self, bucket: &str, key: &str, mut data: Vec<u8>) -> anyhow::Result<()> {
-        if let Some(ref suffix) = *self.fail_put_suffix.lock().unwrap() {
-            if key.ends_with(suffix) {
-                anyhow::bail!("injected put_object interruption for {bucket}/{key}");
-            }
+        if let Some(ref suffix) = *self.fail_put_suffix.lock().unwrap()
+            && key.ends_with(suffix)
+        {
+            anyhow::bail!("injected put_object interruption for {bucket}/{key}");
         }
-        if let Some((ref suffix, keep)) = *self.truncate_put_suffix.lock().unwrap() {
-            if key.ends_with(suffix) {
-                data.truncate(keep);
-            }
+        if let Some((ref suffix, keep)) = *self.truncate_put_suffix.lock().unwrap()
+            && key.ends_with(suffix)
+        {
+            data.truncate(keep);
         }
         self.objects
             .lock()
@@ -56,10 +56,10 @@ impl S3Storage for FaultInjectingS3 {
     }
 
     async fn get_object(&self, bucket: &str, key: &str) -> anyhow::Result<Vec<u8>> {
-        if let Some(ref suffix) = *self.fail_get_suffix.lock().unwrap() {
-            if key.ends_with(suffix) {
-                anyhow::bail!("injected get_object failure for {bucket}/{key}");
-            }
+        if let Some(ref suffix) = *self.fail_get_suffix.lock().unwrap()
+            && key.ends_with(suffix)
+        {
+            anyhow::bail!("injected get_object failure for {bucket}/{key}");
         }
         self.objects
             .lock()
@@ -204,20 +204,22 @@ async fn f1_interrupted_archive_upload_preserves_parent_pointer() {
     // Interrupt C1 archive upload before latest.json can advance.
     s3.set_fail_put_suffix(Some("c1.deepwiki.json.zst"));
     let c1_bytes = zstd_payload(b"graph-c1");
-    assert!(store
-        .put_ast_archive(
-            "lgcorzo",
-            "demo",
-            "c1",
-            Some("c0".to_string()),
-            c1_bytes.clone(),
-            11,
-            22,
-            "deepwiki-rs",
-            "2026-12-25T20:01:00Z",
-        )
-        .await
-        .is_err());
+    assert!(
+        store
+            .put_ast_archive(
+                "lgcorzo",
+                "demo",
+                "c1",
+                Some("c0".to_string()),
+                c1_bytes.clone(),
+                11,
+                22,
+                "deepwiki-rs",
+                "2026-12-25T20:01:00Z",
+            )
+            .await
+            .is_err()
+    );
 
     // Parent pointer c0 remains intact and readable.
     let (meta, bytes) = store
@@ -277,24 +279,28 @@ async fn f2_interrupted_latest_pointer_commit_leaves_consistent_state() {
     // Archive upload succeeds, pointer commit fails mid-flight.
     s3.set_fail_put_suffix(Some("ast/latest.json"));
     let c1_bytes = zstd_payload(b"graph-c1");
-    assert!(store
-        .put_ast_archive(
-            "lgcorzo",
-            "demo",
-            "c1",
-            Some("c0".to_string()),
-            c1_bytes.clone(),
-            5,
-            12,
-            "deepwiki-rs",
-            "2026-12-25T20:01:00Z",
-        )
-        .await
-        .is_err());
-    assert!(store
-        .has_object(&WorkspaceKeyLayout::ast_archive("lgcorzo", "demo", "c1"))
-        .await
-        .unwrap());
+    assert!(
+        store
+            .put_ast_archive(
+                "lgcorzo",
+                "demo",
+                "c1",
+                Some("c0".to_string()),
+                c1_bytes.clone(),
+                5,
+                12,
+                "deepwiki-rs",
+                "2026-12-25T20:01:00Z",
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .has_object(&WorkspaceKeyLayout::ast_archive("lgcorzo", "demo", "c1"))
+            .await
+            .unwrap()
+    );
 
     // latest.json still resolves strictly to consistent c0.
     let (meta, bytes) = store
@@ -454,28 +460,32 @@ async fn f5_corrupted_sha256_and_invalid_zstd_are_rejected_and_recover() {
     let store = WorkspaceStore::new(s3.clone(), DEFAULT_WORKSPACE_BUCKET);
 
     // (a) put_ast_archive refuses non-zstd bytes before touching S3.
-    assert!(store
-        .put_ast_archive(
-            "lgcorzo",
-            "fastapi-autogen-team",
-            "bad",
-            None,
-            b"not-zstd".to_vec(),
-            1,
-            1,
-            "deepwiki-rs",
-            "2026-12-25T16:00:00Z",
-        )
-        .await
-        .is_err());
-    assert!(!store
-        .has_object(&WorkspaceKeyLayout::ast_archive(
-            "lgcorzo",
-            "fastapi-autogen-team",
-            "bad",
-        ))
-        .await
-        .unwrap());
+    assert!(
+        store
+            .put_ast_archive(
+                "lgcorzo",
+                "fastapi-autogen-team",
+                "bad",
+                None,
+                b"not-zstd".to_vec(),
+                1,
+                1,
+                "deepwiki-rs",
+                "2026-12-25T16:00:00Z",
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        !store
+            .has_object(&WorkspaceKeyLayout::ast_archive(
+                "lgcorzo",
+                "fastapi-autogen-team",
+                "bad",
+            ))
+            .await
+            .unwrap()
+    );
 
     // (b) Valid upload tampered with different bytes -> SHA-256 mismatch -> Ok(None).
     let meta = store

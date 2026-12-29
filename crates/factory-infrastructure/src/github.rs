@@ -144,7 +144,7 @@ pub trait GithubClient: Send + Sync {
     ) -> anyhow::Result<Vec<GithubIssue>>;
 
     async fn list_active_pull_requests(&self, repo: &str)
-        -> anyhow::Result<Vec<GithubPullRequest>>;
+    -> anyhow::Result<Vec<GithubPullRequest>>;
 
     async fn list_pull_request_comments(
         &self,

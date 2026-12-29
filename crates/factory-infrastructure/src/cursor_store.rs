@@ -139,10 +139,10 @@ impl PostgresCursorStore {
     async fn get_client(&self) -> anyhow::Result<Arc<tokio_postgres::Client>> {
         {
             let guard = self.client.read().await;
-            if let Some(existing) = guard.as_ref() {
-                if !existing.is_closed() {
-                    return Ok(existing.clone());
-                }
+            if let Some(existing) = guard.as_ref()
+                && !existing.is_closed()
+            {
+                return Ok(existing.clone());
             }
         }
         self.connect_and_init().await

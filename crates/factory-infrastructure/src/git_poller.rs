@@ -92,13 +92,12 @@ impl GitPlatformPoller {
         if !assoc_ok {
             return false;
         }
-        if let Some(allowlist) = &self.trusted_authors {
-            if !allowlist
+        if let Some(allowlist) = &self.trusted_authors
+            && !allowlist
                 .iter()
                 .any(|u| u.eq_ignore_ascii_case(&comment.user.login))
-            {
-                return false;
-            }
+        {
+            return false;
         }
         let segment = if is_issue { "issues" } else { "pull" };
         let expected_prefix = format!("https://github.com/{}/{}/{}#", repo, segment, number);
@@ -137,10 +136,10 @@ impl GitPlatformPoller {
                         .await
                     {
                         for comment in &comments {
-                            if let Some(bot) = &self.bot_username {
-                                if comment.user.login.eq_ignore_ascii_case(bot) {
-                                    continue;
-                                }
+                            if let Some(bot) = &self.bot_username
+                                && comment.user.login.eq_ignore_ascii_case(bot)
+                            {
+                                continue;
                             }
                             let retry_hash =
                                 format!("issue_retry:{}:{}:{}", repo, issue.number, comment.id);
@@ -247,10 +246,10 @@ impl GitPlatformPoller {
                 .list_pull_request_comments(repo, pr.number, since)
                 .await?;
             for comment in &comments {
-                if let Some(bot) = &self.bot_username {
-                    if comment.user.login.eq_ignore_ascii_case(bot) {
-                        continue;
-                    }
+                if let Some(bot) = &self.bot_username
+                    && comment.user.login.eq_ignore_ascii_case(bot)
+                {
+                    continue;
                 }
 
                 let event_hash = format!("comment:{}:{}:{}", repo, pr.number, comment.id);
@@ -408,10 +407,10 @@ impl GitPlatformPoller {
                 .list_merge_request_notes(project_id, mr.iid, since)
                 .await?;
             for note in &notes {
-                if let Some(bot) = &self.bot_username {
-                    if note.author.username.eq_ignore_ascii_case(bot) {
-                        continue;
-                    }
+                if let Some(bot) = &self.bot_username
+                    && note.author.username.eq_ignore_ascii_case(bot)
+                {
+                    continue;
                 }
 
                 let event_hash = format!("note:{}:{}:{}", project_id, mr.iid, note.id);

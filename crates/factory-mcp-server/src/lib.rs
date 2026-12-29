@@ -12,24 +12,24 @@ use crate::github_webhook::{
 use crate::protocol::{JsonRpcRequest, JsonRpcResponse, McpTool};
 use crate::tools::Tool;
 use axum::{
+    Json, Router,
     extract::{Query, Request, State},
     http::{HeaderMap, HeaderValue, StatusCode},
     middleware::{self, Next},
     response::{
-        sse::{Event, Sse},
         IntoResponse, Response,
+        sse::{Event, Sse},
     },
     routing::{get, post},
-    Json, Router,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::{Stream, StreamExt};
 
@@ -248,16 +248,15 @@ impl McpServer {
                 return Some(principal.clone());
             }
         }
-        if let Some(expected) = self.api_bearer_token.as_deref() {
-            if !expected.trim().is_empty()
-                && Self::constant_time_eq(provided.as_bytes(), expected.as_bytes())
-            {
-                return Some(McpPrincipal {
-                    principal_id: "authenticated-bearer-caller".to_string(),
-                    allowed_tools: None,
-                    expires_at: None,
-                });
-            }
+        if let Some(expected) = self.api_bearer_token.as_deref()
+            && !expected.trim().is_empty()
+            && Self::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+        {
+            return Some(McpPrincipal {
+                principal_id: "authenticated-bearer-caller".to_string(),
+                allowed_tools: None,
+                expires_at: None,
+            });
         }
         None
     }

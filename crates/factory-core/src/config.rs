@@ -41,10 +41,10 @@ impl AgentModelConfig {
     /// Load configuration from file or fallback to environment variables and default constants.
     pub fn load() -> Self {
         // 1. Check custom path from env var FACTORY_MODELS_CONFIG
-        if let Ok(path_str) = std::env::var("FACTORY_MODELS_CONFIG") {
-            if let Ok(cfg) = Self::from_file(&path_str) {
-                return cfg;
-            }
+        if let Ok(path_str) = std::env::var("FACTORY_MODELS_CONFIG")
+            && let Ok(cfg) = Self::from_file(&path_str)
+        {
+            return cfg;
         }
 
         // 2. Candidate default file paths
@@ -59,10 +59,10 @@ impl AgentModelConfig {
         ];
 
         for path in &candidates {
-            if Path::new(path).exists() {
-                if let Ok(cfg) = Self::from_file(path) {
-                    return cfg;
-                }
+            if Path::new(path).exists()
+                && let Ok(cfg) = Self::from_file(path)
+            {
+                return cfg;
             }
         }
 
@@ -87,17 +87,16 @@ impl AgentModelConfig {
         };
 
         // If environment variable explicitly overrides default or planner, apply them
-        if let Ok(env_default) = std::env::var("LITELLM_MODEL") {
-            if !env_default.is_empty() {
-                config.default_model = env_default;
-            }
+        if let Ok(env_default) = std::env::var("LITELLM_MODEL")
+            && !env_default.is_empty()
+        {
+            config.default_model = env_default;
         }
         if let Ok(env_planner) =
             std::env::var("LITELLM_PLANNER_MODEL").or_else(|_| std::env::var("PLANNER_MODEL"))
+            && !env_planner.is_empty()
         {
-            if !env_planner.is_empty() {
-                config.planner_model = env_planner;
-            }
+            config.planner_model = env_planner;
         }
 
         Ok(config)

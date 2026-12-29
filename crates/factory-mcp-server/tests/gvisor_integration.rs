@@ -1,7 +1,7 @@
 use factory_mcp_server::sandbox::{GvisorK8sDriver, SandboxDriver};
-use factory_mcp_server::tools::run_tests::RunTestsTool;
 use factory_mcp_server::tools::Tool;
-use serde_json::{json, Value};
+use factory_mcp_server::tools::run_tests::RunTestsTool;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -13,7 +13,8 @@ async fn test_gvisor_k8s_driver_fails_closed_without_host_fallback_when_cluster_
     let sentinel_path = "/tmp/factory_gvisor_host_fallback_sentinel_should_never_exist";
     let _ = std::fs::remove_file(sentinel_path);
 
-    std::env::set_var("KUBECONFIG", "/tmp/non_existent_kubeconfig_011_test.yaml");
+    // SAFETY: isolated integration test pointing KUBECONFIG to a non-existent path.
+    unsafe { std::env::set_var("KUBECONFIG", "/tmp/non_existent_kubeconfig_011_test.yaml") };
     let driver = Arc::new(GvisorK8sDriver);
     let tool = RunTestsTool::new(driver);
 
@@ -25,7 +26,8 @@ async fn test_gvisor_k8s_driver_fails_closed_without_host_fallback_when_cluster_
         .await
         .unwrap();
 
-    std::env::remove_var("KUBECONFIG");
+    // SAFETY: isolated integration test cleaning up KUBECONFIG after tool call.
+    unsafe { std::env::remove_var("KUBECONFIG") };
 
     assert!(
         res.is_error,

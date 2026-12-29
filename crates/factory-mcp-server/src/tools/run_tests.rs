@@ -3,7 +3,7 @@ use crate::sandbox::SandboxDriver;
 use crate::tools::Tool;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -65,13 +65,13 @@ fn validate_and_parse_test_command(
         }
     }
 
-    if let Some(lang) = explicit_lang {
-        if !matches!(lang, "rust" | "python" | "node" | "go") {
-            return Err(format!(
-                "Unsupported runtime language '{}'; only 'rust', 'python', 'node', and 'go' are verified",
-                lang
-            ));
-        }
+    if let Some(lang) = explicit_lang
+        && !matches!(lang, "rust" | "python" | "node" | "go")
+    {
+        return Err(format!(
+            "Unsupported runtime language '{}'; only 'rust', 'python', 'node', and 'go' are verified",
+            lang
+        ));
     }
 
     let tokens: Vec<String> = trimmed.split_whitespace().map(|s| s.to_string()).collect();
@@ -98,7 +98,7 @@ fn validate_and_parse_test_command(
             return Err(format!(
                 "Unapproved test runner executable '{}'; allowed runners are cargo, rustc, rustfmt, pytest, python3, python, ruff, npm, npx, go, gofmt",
                 exe
-            ))
+            ));
         }
     };
 

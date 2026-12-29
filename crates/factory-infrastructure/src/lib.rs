@@ -47,7 +47,7 @@ pub use finops_stop_store::{
 };
 pub use git_poller::GitPlatformPoller;
 pub use workspace_store::{
-    AstCacheMetadata, WorkspaceKeyLayout, WorkspaceStore, DEFAULT_WORKSPACE_BUCKET,
+    AstCacheMetadata, DEFAULT_WORKSPACE_BUCKET, WorkspaceKeyLayout, WorkspaceStore,
 };
 
 #[cfg(any(test, feature = "test-utils"))]

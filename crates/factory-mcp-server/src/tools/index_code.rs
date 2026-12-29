@@ -1,7 +1,7 @@
 use crate::protocol::{CallToolResult, McpContent};
 use crate::tools::Tool;
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub struct IndexCodeTool {
     r2r_base_url: String,
@@ -215,11 +215,11 @@ impl Tool for IndexCodeTool {
 mod tests {
     use super::*;
     use axum::{
+        Json, Router,
         body::Bytes,
         extract::State,
         http::HeaderMap,
         routing::{get, post},
-        Json, Router,
     };
     use std::sync::Arc;
     use tokio::sync::Mutex;
@@ -336,9 +336,11 @@ mod tests {
         assert!(recorded.1.contains("name=\"metadata\""));
         assert!(recorded.1.contains("\"repository\":\"lgcorzo/demo\""));
         assert!(recorded.1.contains("\"title\":\"lgcorzo_demo_abcdef12\""));
-        assert!(recorded
-            .1
-            .contains(&format!("\"collection_id\":\"{}\"", cid)));
+        assert!(
+            recorded
+                .1
+                .contains(&format!("\"collection_id\":\"{}\"", cid))
+        );
 
         handle.abort();
     }

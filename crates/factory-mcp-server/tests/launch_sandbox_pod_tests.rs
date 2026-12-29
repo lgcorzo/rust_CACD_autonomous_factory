@@ -196,7 +196,7 @@ fn test_launch_sandbox_pod_requires_gvisor_and_full_hardened_policy() {
 #[test]
 fn test_dual_sandbox_profiles_micro_and_compilation() {
     use factory_mcp_server::tools::launch_sandbox_pod::{
-        build_sandbox_job_spec_with_profile, SandboxProfile,
+        SandboxProfile, build_sandbox_job_spec_with_profile,
     };
 
     let micro = build_sandbox_job_spec_with_profile(
@@ -293,8 +293,7 @@ fn test_dual_sandbox_profiles_micro_and_compilation() {
         "4000m"
     );
     assert_eq!(
-        large["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]
-            ["ephemeral-storage"],
+        large["spec"]["template"]["spec"]["containers"][0]["resources"]["limits"]["ephemeral-storage"],
         "20Gi"
     );
 }
@@ -366,9 +365,10 @@ fn test_hydrator_and_offline_workspace_job_specs() {
     let env = offline["spec"]["template"]["spec"]["containers"][0]["env"]
         .as_array()
         .unwrap();
-    assert!(env
-        .iter()
-        .any(|e| e["name"] == "CARGO_NET_OFFLINE" && e["value"] == "true"));
+    assert!(
+        env.iter()
+            .any(|e| e["name"] == "CARGO_NET_OFFLINE" && e["value"] == "true")
+    );
     let args = offline["spec"]["template"]["spec"]["containers"][0]["args"][0]
         .as_str()
         .unwrap();
@@ -434,12 +434,16 @@ async fn test_cri_attestor_client_runsc_verified_and_runc_or_error_unverified() 
             .await
             .is_none()
     );
-    assert!(fetch_cri_runtime_handler(&server.uri(), None, uid_runsc)
-        .await
-        .is_none());
-    assert!(fetch_cri_runtime_handler("", Some("tok-123"), uid_runsc)
-        .await
-        .is_none());
+    assert!(
+        fetch_cri_runtime_handler(&server.uri(), None, uid_runsc)
+            .await
+            .is_none()
+    );
+    assert!(
+        fetch_cri_runtime_handler("", Some("tok-123"), uid_runsc)
+            .await
+            .is_none()
+    );
     assert!(
         fetch_cri_runtime_handler(&server.uri(), Some("tok-123"), "   ")
             .await

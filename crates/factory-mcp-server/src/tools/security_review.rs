@@ -1,14 +1,14 @@
 use crate::protocol::{CallToolResult, McpContent};
 use crate::tools::Tool;
+use async_openai::Client;
 use async_openai::config::OpenAIConfig;
 use async_openai::types::chat::{
     ChatCompletionRequestSystemMessageArgs, ChatCompletionRequestUserMessageArgs,
     CreateChatCompletionRequestArgs, ResponseFormat,
 };
-use async_openai::Client;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::env;
 use std::time::Duration;
 
@@ -193,16 +193,16 @@ impl Tool for SecurityReviewTool {
     }
 
     async fn call(&self, params: Value) -> anyhow::Result<CallToolResult> {
-        if let Some(mid) = params.get("mission_id").and_then(Value::as_str) {
-            if let Err(err) = factory_core::security::mission_id::validate_mission_id(mid) {
-                return Ok(Self::build_response(
-                    SecurityAnalysisState::ERROR,
-                    None,
-                    0.0,
-                    "input_validation",
-                    vec![err],
-                ));
-            }
+        if let Some(mid) = params.get("mission_id").and_then(Value::as_str)
+            && let Err(err) = factory_core::security::mission_id::validate_mission_id(mid)
+        {
+            return Ok(Self::build_response(
+                SecurityAnalysisState::ERROR,
+                None,
+                0.0,
+                "input_validation",
+                vec![err],
+            ));
         }
 
         let Some(diff) = params

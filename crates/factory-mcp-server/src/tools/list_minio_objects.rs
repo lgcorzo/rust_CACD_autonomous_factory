@@ -1,7 +1,7 @@
 use crate::protocol::{CallToolResult, McpContent};
 use crate::tools::Tool;
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::env;
 
 pub struct ListMinioObjectsTool;
@@ -56,7 +56,9 @@ impl Tool for ListMinioObjectsTool {
             tracing::warn!(
                 "Security violation: Path traversal detected in bucket or prefix parameter"
             );
-            anyhow::bail!("Security Violation: Path traversal characters '..' or '/' not allowed in bucket name");
+            anyhow::bail!(
+                "Security Violation: Path traversal characters '..' or '/' not allowed in bucket name"
+            );
         }
 
         // Security Control: Whitelist authorized buckets to prevent unauthorized S3 bucket scanning

@@ -146,7 +146,8 @@ mod tests {
     async fn test_sentry_fetch_prepends_org_slug() {
         // When project doesn't contain '/', the org slug should be prepended.
         // We set SENTRY_ORG env var for this test.
-        std::env::set_var("SENTRY_ORG", "test-org");
+        // SAFETY: isolated unit test setting SENTRY_ORG before calling client.
+        unsafe { std::env::set_var("SENTRY_ORG", "test-org") };
 
         let mock_server = MockServer::start().await;
         let client = HttpSentryClient::new(mock_server.uri(), "token".to_string());
@@ -164,6 +165,7 @@ mod tests {
         assert_eq!(result.len(), 0);
 
         // Clean up env var
-        std::env::remove_var("SENTRY_ORG");
+        // SAFETY: isolated unit test cleaning up SENTRY_ORG after assertions.
+        unsafe { std::env::remove_var("SENTRY_ORG") };
     }
 }

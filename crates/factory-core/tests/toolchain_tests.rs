@@ -1,4 +1,4 @@
-use factory_core::toolchain::{detect_toolchain, detect_toolchain_with_config, ResourceTier};
+use factory_core::toolchain::{ResourceTier, detect_toolchain, detect_toolchain_with_config};
 use std::fs;
 use std::path::PathBuf;
 

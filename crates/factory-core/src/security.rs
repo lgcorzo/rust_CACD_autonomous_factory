@@ -335,7 +335,7 @@ pub struct Ed25519SecurityValidator {
 #[async_trait]
 impl SecurityValidator for Ed25519SecurityValidator {
     async fn validate_signature(&self, data: &[u8], signature: &str) -> Result<bool> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         use ed25519_dalek::{Signature, Verifier};
 
         let decoded_sig = URL_SAFE_NO_PAD.decode(signature).map_err(|e| {

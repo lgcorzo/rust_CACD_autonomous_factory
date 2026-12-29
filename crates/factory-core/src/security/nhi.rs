@@ -288,7 +288,7 @@ impl VerifiableCredential {
         key_id: &str,
         nonce: Option<String>,
     ) -> crate::error::Result<()> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         use ed25519_dalek::Signer;
 
         let mut clone_no_proof = self.clone();
@@ -420,7 +420,7 @@ impl VerifiableCredential {
         now: DateTime<Utc>,
         verifying_key: &ed25519_dalek::VerifyingKey,
     ) -> crate::error::Result<VerificationOutcome> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         use ed25519_dalek::{Signature, Verifier};
 
         let proof = match &self.proof {
@@ -428,10 +428,10 @@ impl VerifiableCredential {
             None => return Ok(VerificationOutcome::Malformed),
         };
 
-        if let Some(exp) = self.expiration_date {
-            if now > exp {
-                return Ok(VerificationOutcome::Expired);
-            }
+        if let Some(exp) = self.expiration_date
+            && now > exp
+        {
+            return Ok(VerificationOutcome::Expired);
         }
 
         let parts: Vec<&str> = proof.jws.split("..").collect();
@@ -508,10 +508,10 @@ impl VerifiableCredential {
         replay_cache: Option<&NonceReplayCache>,
     ) -> crate::error::Result<VerificationOutcome> {
         // 1. Verify issuer trust if store provided
-        if let Some(store) = trust_store {
-            if !store.is_trusted_issuer(&self.issuer, verifying_key) {
-                return Ok(VerificationOutcome::UntrustedIssuer);
-            }
+        if let Some(store) = trust_store
+            && !store.is_trusted_issuer(&self.issuer, verifying_key)
+        {
+            return Ok(VerificationOutcome::UntrustedIssuer);
         }
 
         // 2. Base cryptographic and temporal check
@@ -521,12 +521,12 @@ impl VerifiableCredential {
         }
 
         // 3. Nonce replay check if nonce present and cache provided
-        if let (Some(cache), Some(proof)) = (replay_cache, &self.proof) {
-            if let Some(nonce) = &proof.nonce {
-                let is_fresh = cache.check_and_record(nonce, now)?;
-                if !is_fresh {
-                    return Ok(VerificationOutcome::ReplayedNonce);
-                }
+        if let (Some(cache), Some(proof)) = (replay_cache, &self.proof)
+            && let Some(nonce) = &proof.nonce
+        {
+            let is_fresh = cache.check_and_record(nonce, now)?;
+            if !is_fresh {
+                return Ok(VerificationOutcome::ReplayedNonce);
             }
         }
 

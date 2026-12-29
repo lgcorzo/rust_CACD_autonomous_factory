@@ -35,13 +35,13 @@ where
     D: serde::Deserializer<'de>,
 {
     let opt = Option::<String>::deserialize(deserializer)?;
-    if let Some(ref s) = opt {
-        if s.len() > MAX_WEBHOOK_STRING_LEN {
-            return Err(serde::de::Error::custom(format!(
-                "optional string field exceeds maximum allowed size of {} bytes",
-                MAX_WEBHOOK_STRING_LEN
-            )));
-        }
+    if let Some(ref s) = opt
+        && s.len() > MAX_WEBHOOK_STRING_LEN
+    {
+        return Err(serde::de::Error::custom(format!(
+            "optional string field exceeds maximum allowed size of {} bytes",
+            MAX_WEBHOOK_STRING_LEN
+        )));
     }
     Ok(opt)
 }
@@ -272,107 +272,107 @@ pub async fn handle_github_webhook(
     );
 
     // Only process actionable issue creation, labeling, reopening, or newly created comments
-    if event_type == "issues" || event_type == "issue_comment" {
-        if let Some(issue) = payload.issue {
-            let action = payload.action.as_deref().unwrap_or("");
-            let actionable = match event_type.as_str() {
-                "issues" => matches!(action, "opened" | "labeled" | "reopened"),
-                "issue_comment" => action == "created",
-                _ => false,
-            };
-            if !actionable {
-                return (
-                    StatusCode::OK,
-                    Json(json!({
-                        "status": "event_ignored",
-                        "event": event_type,
-                        "action": action
-                    })),
-                )
-                    .into_response();
+    if (event_type == "issues" || event_type == "issue_comment")
+        && let Some(issue) = payload.issue
+    {
+        let action = payload.action.as_deref().unwrap_or("");
+        let actionable = match event_type.as_str() {
+            "issues" => matches!(action, "opened" | "labeled" | "reopened"),
+            "issue_comment" => action == "created",
+            _ => false,
+        };
+        if !actionable {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "event_ignored",
+                    "event": event_type,
+                    "action": action
+                })),
+            )
+                .into_response();
+        }
+        let repo = match payload.repository {
+            Some(r)
+                if !r.full_name.is_empty()
+                    && r.full_name.len() <= 200
+                    && r.full_name.matches('/').count() == 1
+                    && !r.full_name.contains("..")
+                    && r.full_name.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.')
+                    }) =>
+            {
+                r.full_name
             }
-            let repo = match payload.repository {
-                Some(r)
-                    if !r.full_name.is_empty()
-                        && r.full_name.len() <= 200
-                        && r.full_name.matches('/').count() == 1
-                        && !r.full_name.contains("..")
-                        && r.full_name.chars().all(|c| {
-                            c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.')
-                        }) =>
-                {
-                    r.full_name
-                }
-                _ => {
-                    return (
+            _ => {
+                return (
                         StatusCode::BAD_REQUEST,
                         Json(json!({"error": "Missing or invalid repository.full_name in webhook payload"})),
                     )
                         .into_response();
-                }
-            };
+            }
+        };
 
-            // Sanitize inputs against path traversal and prompt injection control characters
-            let clean_title = issue.title.replace('\r', "").replace('\n', " ");
-            let clean_body = issue.body.unwrap_or_default().replace('\r', "");
+        // Sanitize inputs against path traversal and prompt injection control characters
+        let clean_title = issue.title.replace('\r', "").replace('\n', " ");
+        let clean_body = issue.body.unwrap_or_default().replace('\r', "");
 
-            let goal = format!(
-                "GitHub Issue #{}: {}\n\n{}",
-                issue.number, clean_title, clean_body
-            );
+        let goal = format!(
+            "GitHub Issue #{}: {}\n\n{}",
+            issue.number, clean_title, clean_body
+        );
 
-            let mission_id = format!(
-                "github-issue-{}-{}",
-                issue.number,
-                chrono::Utc::now().timestamp()
-            );
+        let mission_id = format!(
+            "github-issue-{}-{}",
+            issue.number,
+            chrono::Utc::now().timestamp()
+        );
 
-            let effective_delivery = if delivery_id.is_empty() {
-                mission_id.clone()
-            } else {
-                delivery_id.clone()
-            };
+        let effective_delivery = if delivery_id.is_empty() {
+            mission_id.clone()
+        } else {
+            delivery_id.clone()
+        };
 
-            match server
-                .dispatch_webhook_mission(&effective_delivery, &mission_id, &repo, &goal)
-                .await
-            {
-                Ok(receipt) => {
-                    tracing::info!(
-                        "Triggered autonomous mission '{}' from GitHub issue on repo '{}' (receipt={})",
-                        mission_id,
-                        repo,
-                        receipt.dispatch_id
-                    );
+        match server
+            .dispatch_webhook_mission(&effective_delivery, &mission_id, &repo, &goal)
+            .await
+        {
+            Ok(receipt) => {
+                tracing::info!(
+                    "Triggered autonomous mission '{}' from GitHub issue on repo '{}' (receipt={})",
+                    mission_id,
+                    repo,
+                    receipt.dispatch_id
+                );
 
-                    let response_payload = json!({
-                        "status": "mission_triggered",
-                        "mission_id": mission_id,
-                        "provider": "github",
-                        "repository": repo,
-                        "goal": goal,
-                        "action": action,
-                        "dispatch_receipt": receipt
-                    });
+                let response_payload = json!({
+                    "status": "mission_triggered",
+                    "mission_id": mission_id,
+                    "provider": "github",
+                    "repository": repo,
+                    "goal": goal,
+                    "action": action,
+                    "dispatch_receipt": receipt
+                });
 
-                    return (StatusCode::OK, Json(response_payload)).into_response();
-                }
-                Err(err) => {
-                    tracing::error!(
-                        "Failed to dispatch mission '{}' for webhook delivery '{}': {}",
-                        mission_id,
-                        effective_delivery,
-                        err
-                    );
-                    return (
-                        StatusCode::BAD_GATEWAY,
-                        Json(json!({
-                            "error": "Failed to submit webhook mission to workflow dispatcher",
-                            "details": err
-                        })),
-                    )
-                        .into_response();
-                }
+                return (StatusCode::OK, Json(response_payload)).into_response();
+            }
+            Err(err) => {
+                tracing::error!(
+                    "Failed to dispatch mission '{}' for webhook delivery '{}': {}",
+                    mission_id,
+                    effective_delivery,
+                    err
+                );
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "Failed to submit webhook mission to workflow dispatcher",
+                        "details": err
+                    })),
+                )
+                    .into_response();
             }
         }
     }

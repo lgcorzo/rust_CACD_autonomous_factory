@@ -1,6 +1,6 @@
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use factory_mcp_server::{build_mcp_router, McpServer};
+use factory_mcp_server::{McpServer, build_mcp_router};
 use serde_json::Value;
 use std::sync::Arc;
 use tower::ServiceExt;

@@ -111,19 +111,19 @@ impl VaultSecurityBounds {
             .await;
 
         // Fallback to /v1/auth/token/lookup if /lookup-self is 404
-        if let Ok(ref resp) = res {
-            if resp.status() == reqwest::StatusCode::NOT_FOUND {
-                let post_url = format!("{}/v1/auth/token/lookup", self.vault_addr);
-                res = self
-                    .client
-                    .post(&post_url)
-                    .header("X-Vault-Token", self.role_token.expose())
-                    .json(&json!({
-                        "token": token.expose_token()
-                    }))
-                    .send()
-                    .await;
-            }
+        if let Ok(ref resp) = res
+            && resp.status() == reqwest::StatusCode::NOT_FOUND
+        {
+            let post_url = format!("{}/v1/auth/token/lookup", self.vault_addr);
+            res = self
+                .client
+                .post(&post_url)
+                .header("X-Vault-Token", self.role_token.expose())
+                .json(&json!({
+                    "token": token.expose_token()
+                }))
+                .send()
+                .await;
         }
 
         match res {
@@ -142,21 +142,20 @@ impl VaultSecurityBounds {
                 }
 
                 // 2. Check expiration
-                if let Some(expire_time_str) = data["expire_time"].as_str() {
-                    if let Ok(expire_time) = chrono::DateTime::parse_from_rfc3339(expire_time_str) {
-                        if expire_time.with_timezone(&chrono::Utc) < chrono::Utc::now() {
-                            tracing::warn!("Token has expired at {}", expire_time_str);
-                            return Ok(false);
-                        }
-                    }
+                if let Some(expire_time_str) = data["expire_time"].as_str()
+                    && let Ok(expire_time) = chrono::DateTime::parse_from_rfc3339(expire_time_str)
+                    && expire_time.with_timezone(&chrono::Utc) < chrono::Utc::now()
+                {
+                    tracing::warn!("Token has expired at {}", expire_time_str);
+                    return Ok(false);
                 }
 
                 // 3. Positive TTL
-                if let Some(ttl) = data["ttl"].as_i64() {
-                    if ttl <= 0 {
-                        tracing::warn!("Token TTL is <= 0");
-                        return Ok(false);
-                    }
+                if let Some(ttl) = data["ttl"].as_i64()
+                    && ttl <= 0
+                {
+                    tracing::warn!("Token TTL is <= 0");
+                    return Ok(false);
                 }
 
                 // 4. Policy enforcement check

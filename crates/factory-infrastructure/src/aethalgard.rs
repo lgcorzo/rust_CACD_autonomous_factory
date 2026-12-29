@@ -6,7 +6,7 @@ use serde_json::json;
 #[async_trait]
 pub trait AethalgardClient: Send + Sync {
     async fn notify_remediation(&self, mission_id: &str, error_details: &str)
-        -> anyhow::Result<()>;
+    -> anyhow::Result<()>;
     async fn verify_causal_provenance(&self, patch_id: &str) -> anyhow::Result<bool>;
 }
 

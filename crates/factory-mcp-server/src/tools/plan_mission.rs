@@ -1,14 +1,14 @@
 use crate::protocol::{CallToolResult, McpContent};
 use crate::tools::Tool;
 use async_openai::{
+    Client,
     types::chat::{
         ChatCompletionRequestSystemMessageArgs, ChatCompletionRequestUserMessageArgs,
         CreateChatCompletionRequestArgs, ResponseFormat,
     },
-    Client,
 };
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use factory_core::FinOpsTag;
 use reqwest::header::{HeaderMap, HeaderValue};
@@ -25,10 +25,10 @@ impl PlanMissionTool {
             .with_api_base(base_url);
 
         let mut headers = HeaderMap::new();
-        if let Ok(tag_json) = serde_json::to_string(&finops_tag) {
-            if let Ok(header_val) = HeaderValue::from_str(&tag_json) {
-                headers.insert("litellm-tags", header_val);
-            }
+        if let Ok(tag_json) = serde_json::to_string(&finops_tag)
+            && let Ok(header_val) = HeaderValue::from_str(&tag_json)
+        {
+            headers.insert("litellm-tags", header_val);
         }
 
         let http_client = reqwest::Client::builder()

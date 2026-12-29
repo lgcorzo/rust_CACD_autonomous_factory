@@ -2,7 +2,7 @@ use crate::protocol::CallToolResult;
 use crate::tools::Tool;
 use async_trait::async_trait;
 use factory_core::security::mission_id::validate_mission_id;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -31,18 +31,18 @@ impl BridgeTool {
     }
 
     fn determine_writable_base_dir() -> PathBuf {
-        if let Ok(metadata) = fs::symlink_metadata(".") {
-            if !metadata.permissions().readonly() {
-                let probe_name = format!(".test_write_perm_bridge_{}", uuid::Uuid::new_v4());
-                if let Ok(temp_test) = fs::OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .open(&probe_name)
-                {
-                    drop(temp_test);
-                    let _ = fs::remove_file(&probe_name);
-                    return PathBuf::from(".");
-                }
+        if let Ok(metadata) = fs::symlink_metadata(".")
+            && !metadata.permissions().readonly()
+        {
+            let probe_name = format!(".test_write_perm_bridge_{}", uuid::Uuid::new_v4());
+            if let Ok(temp_test) = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&probe_name)
+            {
+                drop(temp_test);
+                let _ = fs::remove_file(&probe_name);
+                return PathBuf::from(".");
             }
         }
         let tmp = PathBuf::from("/tmp");
@@ -90,10 +90,10 @@ impl BridgeTool {
             anyhow::bail!("Security violation: resolved checkpoint path escaped checkpoints root");
         }
 
-        if let Ok(target_meta) = fs::symlink_metadata(&target) {
-            if target_meta.file_type().is_symlink() {
-                anyhow::bail!("Security violation: checkpoint target file must not be a symlink");
-            }
+        if let Ok(target_meta) = fs::symlink_metadata(&target)
+            && target_meta.file_type().is_symlink()
+        {
+            anyhow::bail!("Security violation: checkpoint target file must not be a symlink");
         }
 
         Ok((canonical_checkpoints, target))
@@ -171,11 +171,11 @@ impl BridgeTool {
             tmp_file.sync_all()?;
         }
 
-        if let Ok(existing_meta) = fs::symlink_metadata(&path) {
-            if existing_meta.file_type().is_symlink() {
-                let _ = fs::remove_file(&tmp_path);
-                anyhow::bail!("Security violation: refusing to overwrite symlink checkpoint");
-            }
+        if let Ok(existing_meta) = fs::symlink_metadata(&path)
+            && existing_meta.file_type().is_symlink()
+        {
+            let _ = fs::remove_file(&tmp_path);
+            anyhow::bail!("Security violation: refusing to overwrite symlink checkpoint");
         }
 
         if let Err(err) = fs::rename(&tmp_path, &path) {
