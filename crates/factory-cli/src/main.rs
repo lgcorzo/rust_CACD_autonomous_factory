@@ -648,11 +648,17 @@ async fn main() -> anyhow::Result<()> {
             let osr = factory_application::utils::osr::calculate_osr(&wiki_content, &r2r_text);
 
             if osr <= 0.05 {
-                tracing::info!("OSR_STATUS=PASS: OSR validation passed with {}%", osr * 100.0);
+                tracing::info!(
+                    "OSR_STATUS=PASS: OSR validation passed with {}%",
+                    osr * 100.0
+                );
                 println!("OSR_STATUS=PASS");
                 std::process::exit(0);
             } else {
-                tracing::error!("OSR_STATUS=FAIL: OSR validation failed with {}%", osr * 100.0);
+                tracing::error!(
+                    "OSR_STATUS=FAIL: OSR validation failed with {}%",
+                    osr * 100.0
+                );
                 println!("OSR_STATUS=FAIL");
                 std::process::exit(1);
             }
