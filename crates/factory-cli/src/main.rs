@@ -243,9 +243,35 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "127.0.0.1:7070".to_string());
             let tls_strategy =
                 std::env::var("HATCHET_CLIENT_TLS_STRATEGY").unwrap_or_else(|_| "none".to_string());
-            let hatchet =
-                hatchet_sdk::Hatchet::from_token(&server_url, &grpc_url, &token, &tls_strategy)
-                    .await?;
+            let hatchet = {
+                let mut attempt = 0u32;
+                let max_attempts = 5u32;
+                loop {
+                    attempt += 1;
+                    match hatchet_sdk::Hatchet::from_token(
+                        &server_url,
+                        &grpc_url,
+                        &token,
+                        &tls_strategy,
+                    )
+                    .await
+                    {
+                        Ok(client) => break client,
+                        Err(e) if attempt < max_attempts => {
+                            let delay = std::time::Duration::from_secs(1u64 << (attempt - 1));
+                            tracing::warn!(
+                                attempt,
+                                max_attempts,
+                                delay_secs = delay.as_secs(),
+                                error = %e,
+                                "Hatchet gRPC connection failed; retrying with exponential backoff"
+                            );
+                            tokio::time::sleep(delay).await;
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            };
             let mut worker = hatchet.worker("factory-worker").slots(10).build().unwrap();
 
             // Register workflows
