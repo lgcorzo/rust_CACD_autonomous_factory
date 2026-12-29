@@ -60,7 +60,7 @@ RUN apt-get update && apt-get install -y \
     git \
     curl \
     zstd \
-    && pip install --break-system-packages specify-cli \
+    && pip install --no-cache-dir --break-system-packages specify-cli==1.5.1 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy the binaries from the builder
@@ -74,6 +74,11 @@ COPY --from=builder /opt/rustfmt/lib/ /usr/local/lib/rustfmt/
 RUN printf '#!/bin/sh\nexport LD_LIBRARY_PATH="/usr/local/lib/rustfmt:${LD_LIBRARY_PATH:-}"\nexec /usr/local/libexec/rustfmt "$@"\n' > /usr/local/bin/rustfmt \
     && chmod +x /usr/local/bin/rustfmt \
     && /usr/local/bin/rustfmt --version
+
+# Run as non-root user matching Kubernetes securityContext (10001:10001)
+RUN groupadd --gid 10001 darkgravity \
+    && useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin darkgravity
+USER 10001:10001
 
 # Default command
 CMD ["./factory-cli"]
