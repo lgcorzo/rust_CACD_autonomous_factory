@@ -116,7 +116,7 @@ jobs:
         shell: bash
       - name: Create pull-request
         if: steps.sync.outputs.branch_name != ''
-        uses: repo-sync/pull-request@v2
+        uses: repo-sync/pull-request@7e79a9f5dc3ad0ce53138f01df2fad14a04831c5 # v2
         with:
           source_branch: ${{ steps.sync.outputs.branch_name }}
           destination_branch: ${{ github.event.repository.default_branch }}
