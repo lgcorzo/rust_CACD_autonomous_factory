@@ -41,10 +41,10 @@ fn resolve_minio_credentials() -> Option<(String, String)> {
     if let (Ok(ak), Ok(sk)) = (
         std::env::var("AWS_ACCESS_KEY_ID"),
         std::env::var("AWS_SECRET_ACCESS_KEY"),
-    ) {
-        if !ak.trim().is_empty() && !sk.trim().is_empty() {
-            return Some((ak, sk));
-        }
+    ) && !ak.trim().is_empty()
+        && !sk.trim().is_empty()
+    {
+        return Some((ak, sk));
     }
     let env_file = std::env::var("MINIO_CREDENTIALS_FILE")
         .unwrap_or_else(|_| "/etc/mlflow-minio/config.env".to_string());

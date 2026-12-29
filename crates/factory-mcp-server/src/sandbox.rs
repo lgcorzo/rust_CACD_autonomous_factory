@@ -543,19 +543,19 @@ impl SandboxDriver for GvisorK8sDriver {
             "code": code,
             "language": language
         });
-        if let Some(ws) = workspace {
-            if let Some(obj) = params.as_object_mut() {
-                obj.insert("workspace_url".to_string(), json!(ws.workspace_url));
-                obj.insert("workspace_sha256".to_string(), json!(ws.workspace_sha256));
-                if let Some(ref cu) = ws.cache_url {
-                    obj.insert("cache_url".to_string(), json!(cu));
-                }
-                if let Some(ref cs) = ws.cache_sha256 {
-                    obj.insert("cache_sha256".to_string(), json!(cs));
-                }
-                if let Some(ref cl) = ws.cache_lang {
-                    obj.insert("cache_lang".to_string(), json!(cl));
-                }
+        if let Some(ws) = workspace
+            && let Some(obj) = params.as_object_mut()
+        {
+            obj.insert("workspace_url".to_string(), json!(ws.workspace_url));
+            obj.insert("workspace_sha256".to_string(), json!(ws.workspace_sha256));
+            if let Some(ref cu) = ws.cache_url {
+                obj.insert("cache_url".to_string(), json!(cu));
+            }
+            if let Some(ref cs) = ws.cache_sha256 {
+                obj.insert("cache_sha256".to_string(), json!(cs));
+            }
+            if let Some(ref cl) = ws.cache_lang {
+                obj.insert("cache_lang".to_string(), json!(cl));
             }
         }
 

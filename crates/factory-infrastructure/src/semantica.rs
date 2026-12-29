@@ -229,23 +229,23 @@ impl SemanticaClient for HttpSemanticaClient {
     async fn query_memory(&self, query: &MemoryQuery) -> anyhow::Result<MemoryQueryResponse> {
         let url = format!("{}/v1/memory/query", self.endpoint.trim_end_matches('/'));
         let mut params: Vec<(&str, String)> = Vec::new();
-        if let Some(ref repo) = query.repo {
-            if !repo.trim().is_empty() {
-                params.push(("repo", repo.trim().to_string()));
-            }
+        if let Some(ref repo) = query.repo
+            && !repo.trim().is_empty()
+        {
+            params.push(("repo", repo.trim().to_string()));
         }
         if !query.files.is_empty() {
             params.push(("files", query.files.join(",")));
         }
-        if let Some(ref q) = query.query {
-            if !q.trim().is_empty() {
-                params.push(("q", q.trim().to_string()));
-            }
+        if let Some(ref q) = query.query
+            && !q.trim().is_empty()
+        {
+            params.push(("q", q.trim().to_string()));
         }
-        if let Some(ref outcome) = query.outcome {
-            if !outcome.trim().is_empty() {
-                params.push(("outcome", outcome.trim().to_string()));
-            }
+        if let Some(ref outcome) = query.outcome
+            && !outcome.trim().is_empty()
+        {
+            params.push(("outcome", outcome.trim().to_string()));
         }
         if let Some(limit) = query.limit {
             params.push(("limit", limit.to_string()));

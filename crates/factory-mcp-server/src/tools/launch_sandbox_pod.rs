@@ -825,15 +825,15 @@ impl Tool for LaunchSandboxPodTool {
             let mut hydrate_ok = false;
             for _ in 0..300 {
                 sleep(Duration::from_secs(1)).await;
-                if let Ok(Some(j)) = jobs.get_opt(hjob_name).await {
-                    if let Some(status) = j.status {
-                        if status.succeeded.unwrap_or(0) > 0 {
-                            hydrate_ok = true;
-                            break;
-                        }
-                        if status.failed.unwrap_or(0) > 0 {
-                            break;
-                        }
+                if let Ok(Some(j)) = jobs.get_opt(hjob_name).await
+                    && let Some(status) = j.status
+                {
+                    if status.succeeded.unwrap_or(0) > 0 {
+                        hydrate_ok = true;
+                        break;
+                    }
+                    if status.failed.unwrap_or(0) > 0 {
+                        break;
                     }
                 }
             }
@@ -841,15 +841,14 @@ impl Tool for LaunchSandboxPodTool {
             let mut hydrate_logs = String::new();
             if !hydrate_ok {
                 let hlp = ListParams::default().labels(&format!("job-name={}", hjob_name));
-                if let Ok(plist) = pods.list(&hlp).await {
-                    if let Some(p) = plist.items.first() {
-                        if let Some(pname) = &p.metadata.name {
-                            hydrate_logs = pods
-                                .logs(pname, &kube::api::LogParams::default())
-                                .await
-                                .unwrap_or_default();
-                        }
-                    }
+                if let Ok(plist) = pods.list(&hlp).await
+                    && let Some(p) = plist.items.first()
+                    && let Some(pname) = &p.metadata.name
+                {
+                    hydrate_logs = pods
+                        .logs(pname, &kube::api::LogParams::default())
+                        .await
+                        .unwrap_or_default();
                 }
                 let _ = jobs.delete(hjob_name, &DeleteParams::background()).await;
                 let _ = pvcs.delete(pvc, &DeleteParams::background()).await;
@@ -918,28 +917,23 @@ impl Tool for LaunchSandboxPodTool {
 
         for _ in 0..timeout_secs {
             sleep(Duration::from_secs(1)).await;
-            if observed_cri_handler.is_none() {
-                if let Some(ref base_url) = attestor_url {
-                    if let Ok(plist) = pods.list(&lp).await {
-                        if let Some(uid) =
-                            plist.items.first().and_then(|p| p.metadata.uid.as_deref())
-                        {
-                            observed_cri_handler =
-                                fetch_cri_runtime_handler(base_url, attestor_token.as_deref(), uid)
-                                    .await;
-                        }
-                    }
-                }
+            if observed_cri_handler.is_none()
+                && let Some(ref base_url) = attestor_url
+                && let Ok(plist) = pods.list(&lp).await
+                && let Some(uid) = plist.items.first().and_then(|p| p.metadata.uid.as_deref())
+            {
+                observed_cri_handler =
+                    fetch_cri_runtime_handler(base_url, attestor_token.as_deref(), uid).await;
             }
-            if let Ok(Some(j)) = jobs.get_opt(&job_name).await {
-                if let Some(status) = j.status {
-                    if status.succeeded.unwrap_or(0) > 0 {
-                        success = true;
-                        break;
-                    }
-                    if status.failed.unwrap_or(0) > 0 {
-                        break;
-                    }
+            if let Ok(Some(j)) = jobs.get_opt(&job_name).await
+                && let Some(status) = j.status
+            {
+                if status.succeeded.unwrap_or(0) > 0 {
+                    success = true;
+                    break;
+                }
+                if status.failed.unwrap_or(0) > 0 {
+                    break;
                 }
             }
         }
@@ -1016,76 +1010,74 @@ impl Tool for LaunchSandboxPodTool {
             verified_checks: Default::default(),
         };
 
-        if let Ok(pod_list) = pods.list(&lp).await {
-            if let Some(pod) = pod_list.items.first() {
-                let node_name = pod.spec.as_ref().and_then(|s| s.node_name.clone());
-                let pod_uid = pod.metadata.uid.clone();
-                observed_attestation.node_name = node_name.clone();
-                observed_attestation.pod_uid = pod_uid.clone();
-                observed_runtime.node_name = node_name;
-                observed_runtime.pod_uid = pod_uid;
+        if let Ok(pod_list) = pods.list(&lp).await
+            && let Some(pod) = pod_list.items.first()
+        {
+            let node_name = pod.spec.as_ref().and_then(|s| s.node_name.clone());
+            let pod_uid = pod.metadata.uid.clone();
+            observed_attestation.node_name = node_name.clone();
+            observed_attestation.pod_uid = pod_uid.clone();
+            observed_runtime.node_name = node_name;
+            observed_runtime.pod_uid = pod_uid;
 
-                // Observed (admitted) Pod spec as persisted by the API server — never copied from requested values.
-                if let Some(spec) = &pod.spec {
-                    observed_runtime.observed_runtime_class_name = spec.runtime_class_name.clone();
-                    if let Some(psc) = &spec.security_context {
-                        observed_runtime.observed_run_as_non_root = psc.run_as_non_root;
-                        observed_runtime.observed_run_as_user = psc.run_as_user;
-                        observed_runtime.observed_seccomp_profile =
-                            psc.seccomp_profile.as_ref().map(|s| s.type_.clone());
-                    }
-                    if let Some(csc) = spec
-                        .containers
-                        .first()
-                        .and_then(|c| c.security_context.as_ref())
+            // Observed (admitted) Pod spec as persisted by the API server — never copied from requested values.
+            if let Some(spec) = &pod.spec {
+                observed_runtime.observed_runtime_class_name = spec.runtime_class_name.clone();
+                if let Some(psc) = &spec.security_context {
+                    observed_runtime.observed_run_as_non_root = psc.run_as_non_root;
+                    observed_runtime.observed_run_as_user = psc.run_as_user;
+                    observed_runtime.observed_seccomp_profile =
+                        psc.seccomp_profile.as_ref().map(|s| s.type_.clone());
+                }
+                if let Some(csc) = spec
+                    .containers
+                    .first()
+                    .and_then(|c| c.security_context.as_ref())
+                {
+                    observed_runtime.observed_read_only_root_filesystem =
+                        csc.read_only_root_filesystem;
+                    observed_runtime.observed_capabilities_dropped = csc
+                        .capabilities
+                        .as_ref()
+                        .and_then(|caps| caps.drop.clone())
+                        .unwrap_or_default();
+                }
+            }
+
+            if let Some(pod_name) = &pod.metadata.name {
+                observed_attestation.pod_name = Some(pod_name.clone());
+                observed_runtime.pod_name = Some(pod_name.clone());
+                let log_params = kube::api::LogParams::default();
+                if let Ok(pod_logs) = pods.logs(pod_name, &log_params).await {
+                    logs = pod_logs;
+                }
+            }
+            if let Some(status) = &pod.status {
+                observed_runtime.pod_phase = status.phase.clone();
+                if let Some(container_statuses) = &status.container_statuses
+                    && let Some(first_cs) = container_statuses.first()
+                {
+                    observed_attestation.container_id = first_cs.container_id.clone();
+                    observed_attestation.container_sha = Some(first_cs.image_id.clone());
+                    observed_runtime.container_id = first_cs.container_id.clone();
+                    observed_runtime.container_image_digest = Some(first_cs.image_id.clone());
+                    if let Some(state) = &first_cs.state
+                        && let Some(terminated) = &state.terminated
                     {
-                        observed_runtime.observed_read_only_root_filesystem =
-                            csc.read_only_root_filesystem;
-                        observed_runtime.observed_capabilities_dropped = csc
-                            .capabilities
-                            .as_ref()
-                            .and_then(|caps| caps.drop.clone())
-                            .unwrap_or_default();
-                    }
-                }
-
-                if let Some(pod_name) = &pod.metadata.name {
-                    observed_attestation.pod_name = Some(pod_name.clone());
-                    observed_runtime.pod_name = Some(pod_name.clone());
-                    let log_params = kube::api::LogParams::default();
-                    if let Ok(pod_logs) = pods.logs(pod_name, &log_params).await {
-                        logs = pod_logs;
-                    }
-                }
-                if let Some(status) = &pod.status {
-                    observed_runtime.pod_phase = status.phase.clone();
-                    if let Some(container_statuses) = &status.container_statuses {
-                        if let Some(first_cs) = container_statuses.first() {
-                            observed_attestation.container_id = first_cs.container_id.clone();
-                            observed_attestation.container_sha = Some(first_cs.image_id.clone());
-                            observed_runtime.container_id = first_cs.container_id.clone();
-                            observed_runtime.container_image_digest =
-                                Some(first_cs.image_id.clone());
-                            if let Some(state) = &first_cs.state {
-                                if let Some(terminated) = &state.terminated {
-                                    observed_attestation.exit_code = Some(terminated.exit_code);
-                                    observed_runtime.exit_code = Some(terminated.exit_code);
-                                    observed_runtime.termination_reason = terminated.reason.clone();
-                                }
-                            }
-                        }
+                        observed_attestation.exit_code = Some(terminated.exit_code);
+                        observed_runtime.exit_code = Some(terminated.exit_code);
+                        observed_runtime.termination_reason = terminated.reason.clone();
                     }
                 }
             }
         }
         // Final CRI attestor attempt if pod exited before the poll loop observed it
-        if observed_cri_handler.is_none() {
-            if let (Some(base_url), Some(uid)) =
+        if observed_cri_handler.is_none()
+            && let (Some(base_url), Some(uid)) =
                 (attestor_url.as_deref(), observed_runtime.pod_uid.as_deref())
-            {
-                observed_cri_handler =
-                    fetch_cri_runtime_handler(base_url, attestor_token.as_deref(), uid).await;
-            }
+        {
+            observed_cri_handler =
+                fetch_cri_runtime_handler(base_url, attestor_token.as_deref(), uid).await;
         }
         if let Some(ref cri) = observed_cri_handler {
             observed_runtime.host_runtime_handler_observed = Some(cri.runtime_handler.clone());

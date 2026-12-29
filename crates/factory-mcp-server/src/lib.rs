@@ -248,16 +248,15 @@ impl McpServer {
                 return Some(principal.clone());
             }
         }
-        if let Some(expected) = self.api_bearer_token.as_deref() {
-            if !expected.trim().is_empty()
-                && Self::constant_time_eq(provided.as_bytes(), expected.as_bytes())
-            {
-                return Some(McpPrincipal {
-                    principal_id: "authenticated-bearer-caller".to_string(),
-                    allowed_tools: None,
-                    expires_at: None,
-                });
-            }
+        if let Some(expected) = self.api_bearer_token.as_deref()
+            && !expected.trim().is_empty()
+            && Self::constant_time_eq(provided.as_bytes(), expected.as_bytes())
+        {
+            return Some(McpPrincipal {
+                principal_id: "authenticated-bearer-caller".to_string(),
+                allowed_tools: None,
+                expires_at: None,
+            });
         }
         None
     }

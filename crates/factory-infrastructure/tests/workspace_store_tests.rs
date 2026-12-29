@@ -38,15 +38,15 @@ impl FaultInjectingS3 {
 #[async_trait]
 impl S3Storage for FaultInjectingS3 {
     async fn put_object(&self, bucket: &str, key: &str, mut data: Vec<u8>) -> anyhow::Result<()> {
-        if let Some(ref suffix) = *self.fail_put_suffix.lock().unwrap() {
-            if key.ends_with(suffix) {
-                anyhow::bail!("injected put_object interruption for {bucket}/{key}");
-            }
+        if let Some(ref suffix) = *self.fail_put_suffix.lock().unwrap()
+            && key.ends_with(suffix)
+        {
+            anyhow::bail!("injected put_object interruption for {bucket}/{key}");
         }
-        if let Some((ref suffix, keep)) = *self.truncate_put_suffix.lock().unwrap() {
-            if key.ends_with(suffix) {
-                data.truncate(keep);
-            }
+        if let Some((ref suffix, keep)) = *self.truncate_put_suffix.lock().unwrap()
+            && key.ends_with(suffix)
+        {
+            data.truncate(keep);
         }
         self.objects
             .lock()
@@ -56,10 +56,10 @@ impl S3Storage for FaultInjectingS3 {
     }
 
     async fn get_object(&self, bucket: &str, key: &str) -> anyhow::Result<Vec<u8>> {
-        if let Some(ref suffix) = *self.fail_get_suffix.lock().unwrap() {
-            if key.ends_with(suffix) {
-                anyhow::bail!("injected get_object failure for {bucket}/{key}");
-            }
+        if let Some(ref suffix) = *self.fail_get_suffix.lock().unwrap()
+            && key.ends_with(suffix)
+        {
+            anyhow::bail!("injected get_object failure for {bucket}/{key}");
         }
         self.objects
             .lock()

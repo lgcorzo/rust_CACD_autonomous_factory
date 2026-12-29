@@ -471,12 +471,13 @@ impl PipelineScopeFilter {
         }
 
         // 3. Fallback: check if it's explicitly a non-PR event
-        if let Some(event) = run_event {
-            if event != "pull_request" && event != "pull_request_target" {
-                return PipelineScopeVerdict::ExcludedNonPrEvent {
-                    event_type: event.to_string(),
-                };
-            }
+        if let Some(event) = run_event
+            && event != "pull_request"
+            && event != "pull_request_target"
+        {
+            return PipelineScopeVerdict::ExcludedNonPrEvent {
+                event_type: event.to_string(),
+            };
         }
 
         PipelineScopeVerdict::ExcludedBranchMismatch {
@@ -518,25 +519,25 @@ impl PipelineScopeFilter {
         }
 
         // Also check by SHA if ref matching did not match
-        if let Some(sha) = pipeline_sha {
-            if let Some((mr_iid, source_branch, _)) = active_mrs
+        if let Some(sha) = pipeline_sha
+            && let Some((mr_iid, source_branch, _)) = active_mrs
                 .iter()
                 .find(|(_, _, s)| s.as_deref() == Some(sha))
-            {
-                return PipelineScopeVerdict::Included {
-                    pr_number: *mr_iid,
-                    head_branch: source_branch.clone(),
-                    head_sha: Some(sha.to_string()),
-                };
-            }
+        {
+            return PipelineScopeVerdict::Included {
+                pr_number: *mr_iid,
+                head_branch: source_branch.clone(),
+                head_sha: Some(sha.to_string()),
+            };
         }
 
-        if let Some(source) = pipeline_source {
-            if source != "merge_request_event" && source != "external_pull_request_event" {
-                return PipelineScopeVerdict::ExcludedNonPrEvent {
-                    event_type: source.to_string(),
-                };
-            }
+        if let Some(source) = pipeline_source
+            && source != "merge_request_event"
+            && source != "external_pull_request_event"
+        {
+            return PipelineScopeVerdict::ExcludedNonPrEvent {
+                event_type: source.to_string(),
+            };
         }
 
         PipelineScopeVerdict::ExcludedBranchMismatch {

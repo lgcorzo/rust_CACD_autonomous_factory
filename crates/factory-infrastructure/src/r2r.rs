@@ -58,10 +58,10 @@ impl HttpR2rClient {
     async fn get_token(&self) -> anyhow::Result<String> {
         {
             let guard = self.token_cache.read().await;
-            if let Some((tok, issued_at)) = guard.as_ref() {
-                if issued_at.elapsed() < R2R_TOKEN_TTL {
-                    return Ok(tok.clone());
-                }
+            if let Some((tok, issued_at)) = guard.as_ref()
+                && issued_at.elapsed() < R2R_TOKEN_TTL
+            {
+                return Ok(tok.clone());
             }
         }
 

@@ -127,10 +127,10 @@ impl GitHubAppTokenProvider {
         let now = Utc::now();
         {
             let guard = self.cache.read().await;
-            if let Some(cached) = guard.as_ref() {
-                if cached.expires_at > now + Duration::seconds(REFRESH_MARGIN_SECS) {
-                    return Ok(cached.token.clone());
-                }
+            if let Some(cached) = guard.as_ref()
+                && cached.expires_at > now + Duration::seconds(REFRESH_MARGIN_SECS)
+            {
+                return Ok(cached.token.clone());
             }
         }
 

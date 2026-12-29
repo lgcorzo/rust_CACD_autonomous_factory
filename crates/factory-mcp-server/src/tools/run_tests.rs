@@ -65,13 +65,13 @@ fn validate_and_parse_test_command(
         }
     }
 
-    if let Some(lang) = explicit_lang {
-        if !matches!(lang, "rust" | "python" | "node" | "go") {
-            return Err(format!(
-                "Unsupported runtime language '{}'; only 'rust', 'python', 'node', and 'go' are verified",
-                lang
-            ));
-        }
+    if let Some(lang) = explicit_lang
+        && !matches!(lang, "rust" | "python" | "node" | "go")
+    {
+        return Err(format!(
+            "Unsupported runtime language '{}'; only 'rust', 'python', 'node', and 'go' are verified",
+            lang
+        ));
     }
 
     let tokens: Vec<String> = trimmed.split_whitespace().map(|s| s.to_string()).collect();

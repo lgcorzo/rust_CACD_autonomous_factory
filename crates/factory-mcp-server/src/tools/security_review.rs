@@ -193,16 +193,16 @@ impl Tool for SecurityReviewTool {
     }
 
     async fn call(&self, params: Value) -> anyhow::Result<CallToolResult> {
-        if let Some(mid) = params.get("mission_id").and_then(Value::as_str) {
-            if let Err(err) = factory_core::security::mission_id::validate_mission_id(mid) {
-                return Ok(Self::build_response(
-                    SecurityAnalysisState::ERROR,
-                    None,
-                    0.0,
-                    "input_validation",
-                    vec![err],
-                ));
-            }
+        if let Some(mid) = params.get("mission_id").and_then(Value::as_str)
+            && let Err(err) = factory_core::security::mission_id::validate_mission_id(mid)
+        {
+            return Ok(Self::build_response(
+                SecurityAnalysisState::ERROR,
+                None,
+                0.0,
+                "input_validation",
+                vec![err],
+            ));
         }
 
         let Some(diff) = params

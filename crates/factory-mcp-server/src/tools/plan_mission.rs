@@ -25,10 +25,10 @@ impl PlanMissionTool {
             .with_api_base(base_url);
 
         let mut headers = HeaderMap::new();
-        if let Ok(tag_json) = serde_json::to_string(&finops_tag) {
-            if let Ok(header_val) = HeaderValue::from_str(&tag_json) {
-                headers.insert("litellm-tags", header_val);
-            }
+        if let Ok(tag_json) = serde_json::to_string(&finops_tag)
+            && let Ok(header_val) = HeaderValue::from_str(&tag_json)
+        {
+            headers.insert("litellm-tags", header_val);
         }
 
         let http_client = reqwest::Client::builder()
