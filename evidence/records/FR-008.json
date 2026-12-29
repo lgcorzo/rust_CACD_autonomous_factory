@@ -35,7 +35,7 @@
     },
     {
       "uri": "file://evidence/security/live-gvisor-isolation-015.json",
-      "sha256": "e3e4336ef28d99be80d3723349cceede819d143bd8d116d97704797afee0f56a",
+      "sha256": "a8e717a2e51cbcd13f9f2212c246361134c402d58735744c3b7cf9e5bd5d3711",
       "media_type": "application/json"
     }
   ],
