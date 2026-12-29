@@ -2,6 +2,7 @@ use crate::agents::ZeroClawAgent;
 use crate::bridge::{BridgeState, StepCheckpoint};
 use crate::workflows::circuit_breaker::compute_diff_hash;
 use crate::workspaces::worktree::WorktreeManager;
+use anyhow::Context;
 use factory_core::config::InferencePriorityClass;
 use factory_infrastructure::{AethalgardClient, McpClient, McpHttpClient, S3Storage};
 use hatchet_sdk::Hatchet;
@@ -196,7 +197,7 @@ fn build_develop_task_with_name(
     hatchet: &Hatchet,
     task_name: &str,
     mcp_url: String,
-) -> Task<TaskInput, TaskOutput> {
+) -> anyhow::Result<Task<TaskInput, TaskOutput>> {
     let mcp_client: Arc<dyn McpClient> = Arc::new(McpHttpClient::new(mcp_url));
 
     let mcp_client_clone = mcp_client.clone();
@@ -232,14 +233,14 @@ fn build_develop_task_with_name(
             })
         })
         .build()
-        .unwrap()
+        .context("failed to build develop-task Hatchet task")
 }
 
 /// Registers the backwards-compatible standalone `"code"` Hatchet task.
 pub fn create_develop_task_workflow(
     hatchet: &Hatchet,
     mcp_url: String,
-) -> Task<TaskInput, TaskOutput> {
+) -> anyhow::Result<Task<TaskInput, TaskOutput>> {
     build_develop_task_with_name(hatchet, "code", mcp_url)
 }
 
@@ -247,6 +248,6 @@ pub fn create_develop_task_workflow(
 pub fn create_develop_task_lane_workflow(
     hatchet: &Hatchet,
     mcp_url: String,
-) -> Task<TaskInput, TaskOutput> {
+) -> anyhow::Result<Task<TaskInput, TaskOutput>> {
     build_develop_task_with_name(hatchet, "develop-task-lane", mcp_url)
 }

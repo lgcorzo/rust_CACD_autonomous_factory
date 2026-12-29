@@ -9,7 +9,15 @@ use factory_core::config::InferencePriorityClass;
 use factory_infrastructure::{McpClient, R2rClient, SemanticaClient};
 use serde_json::{Value, json};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+static SDD_TASK_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"(?m)^-\s*\[[ xX]\]\s*(T\d+)\s*(\[P\])?\s*(?:\[[^\]]+\])?\s*(.+)$")
+        .expect("valid static regex")
+});
+static SDD_FILE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"`([^`]+(?:\.[a-zA-Z0-9]+|Cargo\.toml))`").expect("valid static regex")
+});
 
 /// Result produced by the Synthesizer role combining AST merge, Semantica, OSR, and SAST gates.
 #[derive(Debug, Clone)]
@@ -366,21 +374,16 @@ impl RustantAgent {
     }
 
     pub fn parse_sdd_tasks(content: &str) -> Vec<factory_core::SddTaskItem> {
-        let task_regex =
-            regex::Regex::new(r"(?m)^-\s*\[[ xX]\]\s*(T\d+)\s*(\[P\])?\s*(?:\[[^\]]+\])?\s*(.+)$")
-                .unwrap();
-        let file_regex = regex::Regex::new(r"`([^`]+(?:\.[a-zA-Z0-9]+|Cargo\.toml))`").unwrap();
-
         let mut tasks = Vec::new();
         let mut previous_task_id: Option<String> = None;
 
-        for cap in task_regex.captures_iter(content) {
+        for cap in SDD_TASK_RE.captures_iter(content) {
             let id = cap.get(1).map_or("", |m| m.as_str()).to_string();
             let is_parallel = cap.get(2).is_some();
             let description = cap.get(3).map_or("", |m| m.as_str()).trim().to_string();
 
             let mut target_files = Vec::new();
-            for file_cap in file_regex.captures_iter(&description) {
+            for file_cap in SDD_FILE_RE.captures_iter(&description) {
                 if let Some(m) = file_cap.get(1) {
                     let path = m.as_str().to_string();
                     if !target_files.contains(&path) {

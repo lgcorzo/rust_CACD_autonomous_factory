@@ -11,11 +11,50 @@
 use factory_core::{ErrorCategory, ErrorClassification};
 use regex::Regex;
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
+
+static ANSI_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").expect("valid static regex"));
+static RULE_LINT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)warning:.*\[clippy::(\w+)\]|error\[.*\].*\(clippy\)")
+        .expect("valid static regex")
+});
+static RULE_COMPILE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"error\[E\d{4}\]:").expect("valid static regex"));
+static RULE_TEST_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"test\s+\S+\s+\.\.\.\s+FAILED|^failures:|test result:.*\d+ failed")
+        .expect("valid static regex")
+});
+static RULE_AUDIT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)Crate:\s*\S+\s*\nVersion:.*\nWarning:|RUSTSEC-\d{4}-\d+|cargo.audit.*vulnerability",
+    )
+    .expect("valid static regex")
+});
+static RULE_BUILD_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)docker\s+build.*(?:COPY failed|failed)|E:\s+Unable to locate package|protoc.*not found|cmake.*error",
+    )
+    .expect("valid static regex")
+});
+static RULE_TRANSIENT_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)Connection timed out|rate limit|503 Service Unavailable|OOMKilled|out of memory",
+    )
+    .expect("valid static regex")
+});
+static FILE_LINE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"-->\s*(\S+\.rs):(\d+):\d+").expect("valid static regex"));
+static CLIPPY_RULE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[clippy::(\w+)\]").expect("valid static regex"));
+static TEST_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"test\s+(\S+)\s+\.\.\.\s+FAILED").expect("valid static regex"));
+static CRATE_NAME_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)Crate:\s*(\S+)").expect("valid static regex"));
 
 /// Strip ANSI/VT100 terminal escape sequences (e.g. `CARGO_TERM_COLOR=always`) from CI logs.
 pub fn strip_ansi_codes(input: &str) -> String {
-    let re = Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").unwrap();
-    re.replace_all(input, "").into_owned()
+    ANSI_RE.replace_all(input, "").into_owned()
 }
 
 /// Trait for classifying pipeline error logs into structured categories.
@@ -27,7 +66,7 @@ pub trait PipelineClassifier: Send + Sync {
 /// A rule in the classification rule table.
 struct ClassificationRule {
     category: ErrorCategory,
-    pattern: Regex,
+    pattern: &'static Regex,
     sub_type: Option<&'static str>,
 }
 
@@ -52,48 +91,37 @@ impl RegexPipelineClassifier {
             // Lint violations (clippy) — most specific first
             ClassificationRule {
                 category: ErrorCategory::LintViolation,
-                pattern: Regex::new(r"(?i)warning:.*\[clippy::(\w+)\]|error\[.*\].*\(clippy\)")
-                    .unwrap(),
+                pattern: &RULE_LINT_RE,
                 sub_type: Some("clippy_rule"),
             },
             // Rust compilation errors
             ClassificationRule {
                 category: ErrorCategory::CodeCompilation,
-                pattern: Regex::new(r"error\[E\d{4}\]:").unwrap(),
+                pattern: &RULE_COMPILE_RE,
                 sub_type: Some("rust_build_error"),
             },
             // Test failures
             ClassificationRule {
                 category: ErrorCategory::TestFailure,
-                pattern: Regex::new(r"test\s+\S+\s+\.\.\.\s+FAILED|^failures:|test result:.*\d+ failed")
-                    .unwrap(),
+                pattern: &RULE_TEST_RE,
                 sub_type: Some("rust_test"),
             },
             // Security audit (cargo audit / RUSTSEC)
             ClassificationRule {
                 category: ErrorCategory::SecurityAudit,
-                pattern: Regex::new(
-                    r"(?i)Crate:\s*\S+\s*\nVersion:.*\nWarning:|RUSTSEC-\d{4}-\d+|cargo.audit.*vulnerability",
-                )
-                .unwrap(),
+                pattern: &RULE_AUDIT_RE,
                 sub_type: Some("cargo_audit"),
             },
             // Infrastructure build errors (Docker, protoc, etc.)
             ClassificationRule {
                 category: ErrorCategory::InfrastructureBuild,
-                pattern: Regex::new(
-                    r"(?i)docker\s+build.*(?:COPY failed|failed)|E:\s+Unable to locate package|protoc.*not found|cmake.*error",
-                )
-                .unwrap(),
+                pattern: &RULE_BUILD_RE,
                 sub_type: Some("build_tool"),
             },
             // Transient infrastructure errors
             ClassificationRule {
                 category: ErrorCategory::InfrastructureTransient,
-                pattern: Regex::new(
-                    r"(?i)Connection timed out|rate limit|503 Service Unavailable|OOMKilled|out of memory",
-                )
-                .unwrap(),
+                pattern: &RULE_TRANSIENT_RE,
                 sub_type: Some("transient"),
             },
         ];
@@ -103,8 +131,7 @@ impl RegexPipelineClassifier {
 
     /// Extract file path and line number from error output.
     fn extract_file_line(error_log: &str) -> (Option<String>, Option<u32>) {
-        let re = Regex::new(r"-->\s*(\S+\.rs):(\d+):\d+").unwrap();
-        if let Some(caps) = re.captures(error_log) {
+        if let Some(caps) = FILE_LINE_RE.captures(error_log) {
             let file = caps.get(1).map(|m| m.as_str().to_string());
             let line = caps.get(2).and_then(|m| m.as_str().parse::<u32>().ok());
             return (file, line);
@@ -114,22 +141,22 @@ impl RegexPipelineClassifier {
 
     /// Extract clippy rule name from log.
     fn extract_clippy_rule(error_log: &str) -> Option<String> {
-        let re = Regex::new(r"\[clippy::(\w+)\]").unwrap();
-        re.captures(error_log)
+        CLIPPY_RULE_RE
+            .captures(error_log)
             .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
     }
 
     /// Extract failing test name from log.
     fn extract_test_name(error_log: &str) -> Option<String> {
-        let re = Regex::new(r"test\s+(\S+)\s+\.\.\.\s+FAILED").unwrap();
-        re.captures(error_log)
+        TEST_NAME_RE
+            .captures(error_log)
             .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
     }
 
     /// Extract crate name from security audit output.
     fn extract_crate_name(error_log: &str) -> Option<String> {
-        let re = Regex::new(r"(?i)Crate:\s*(\S+)").unwrap();
-        re.captures(error_log)
+        CRATE_NAME_RE
+            .captures(error_log)
             .and_then(|caps| caps.get(1).map(|m| m.as_str().to_string()))
     }
 

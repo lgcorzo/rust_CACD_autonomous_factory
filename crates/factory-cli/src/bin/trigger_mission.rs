@@ -1,3 +1,4 @@
+use anyhow::Context;
 use factory_application::workflows::autonomous_mission::MissionInput;
 use hatchet_sdk::Hatchet;
 use hatchet_sdk::Runnable;
@@ -14,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_secs();
     let mut mission_id = format!("test-uuid-{}", timestamp);
     let mut goal = "Test goal".to_string();
@@ -119,7 +120,7 @@ async fn main() -> anyhow::Result<()> {
             "darkgravitymission-dev-lgcorzo",
         )
         .build()
-        .unwrap()
+        .context("failed to build autonomous mission Hatchet workflow")?
         .run_no_wait(&input, None)
         .await
     {

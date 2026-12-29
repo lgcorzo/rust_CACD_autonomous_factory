@@ -154,14 +154,22 @@ impl QAObserverAgent {
                                     ..Default::default()
                                 };
 
-                                let workflow = self.hatchet.workflow::<MissionInput, crate::workflows::autonomous_mission::MissionOutput>("AutonomousMission").build().unwrap();
-
-                                if let Err(e) = workflow.run_no_wait(&mission_input, None).await {
-                                    tracing::error!("Failed to trigger Hatchet mission: {}", e);
-                                } else {
-                                    tracing::info!(
-                                        "Successfully triggered autonomous hotfix mission."
-                                    );
+                                match self.hatchet.workflow::<MissionInput, crate::workflows::autonomous_mission::MissionOutput>("AutonomousMission").build() {
+                                    Ok(workflow) => {
+                                        if let Err(e) = workflow.run_no_wait(&mission_input, None).await {
+                                            tracing::error!("Failed to trigger Hatchet mission: {}", e);
+                                        } else {
+                                            tracing::info!(
+                                                "Successfully triggered autonomous hotfix mission."
+                                            );
+                                        }
+                                    }
+                                    Err(e) => {
+                                        tracing::error!(
+                                            "Failed to build AutonomousMission Hatchet workflow: {}",
+                                            e
+                                        );
+                                    }
                                 }
                             }
                             Err(e) => {

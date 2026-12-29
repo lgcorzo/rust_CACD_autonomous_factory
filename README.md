@@ -56,7 +56,7 @@ To avoid dependency drift, cluster contention, and unreviewed parallel churn acr
 ### Knowing When NOT to Act (Safety Guardrails)
 - **Frozen Archives:** Repositories such as `lgcorzo/kes` (`FROZEN_READONLY`) remain permanently read-only and excluded from automated mutations.
 - **Self-Referential Safety Guard:** Missions targeting the factory's own core repository trigger heightened scrutiny and mandatory manual human merge gates.
-- **Non-Intrusive Fork Governance:** Maintained forks (`42` active) preserve upstream directory layouts and `LICENSE` files, omit `upstream` remotes, and avoid intrusive scaffolding (`MAINTAINED_FORK_PROFILE`).
+- **Non-Intrusive Fork Governance:** Maintained forks (`41` active) preserve upstream directory layouts and `LICENSE` files, omit `upstream` remotes, and avoid intrusive scaffolding (`MAINTAINED_FORK_PROFILE`).
 
 ## Sandbox Profiles
 

@@ -8,7 +8,7 @@ fn bench_async_batch_signing(c: &mut Criterion) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .unwrap();
+        .expect("failed to build benchmark tokio runtime");
 
     let mut csprng = OsRng;
     let signing_key = SigningKey::generate(&mut csprng);
@@ -77,7 +77,7 @@ fn bench_async_batch_signing(c: &mut Criterion) {
                 ];
                 VerifiableCredential::sign_batch_async(&mut batch, &signing_key, "bench-key-01")
                     .await
-                    .unwrap();
+                    .expect("batch signing should succeed in benchmark");
                 black_box(batch);
             })
         });

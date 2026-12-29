@@ -349,7 +349,7 @@ impl McpServer {
             Arc::new(factory_infrastructure::RdKafkaClient::new(&kafka_brokers)?);
         #[cfg(not(feature = "production"))]
         let kafka_client: Arc<dyn KafkaClient> =
-            Arc::new(SimpleMockKafkaClient::new(&kafka_brokers).unwrap());
+            Arc::new(SimpleMockKafkaClient::new(&kafka_brokers)?);
 
         self.add_tool(Box::new(ExecuteCodeTool::new(sandbox_driver.clone())))
             .await;
@@ -467,11 +467,17 @@ impl McpServer {
         let tools = self.tools.read().await;
         if let Some(tool) = tools.get(name) {
             match tool.call(tool_params).await {
-                Ok(result) => JsonRpcResponse {
-                    jsonrpc: "2.0".to_string(),
-                    result: Some(serde_json::to_value(result).unwrap()),
-                    error: None,
-                    id: request.id,
+                Ok(result) => match serde_json::to_value(result) {
+                    Ok(val) => JsonRpcResponse {
+                        jsonrpc: "2.0".to_string(),
+                        result: Some(val),
+                        error: None,
+                        id: request.id,
+                    },
+                    Err(e) => {
+                        tracing::error!("Tool result serialization error for {}: {}", name, e);
+                        self.error_response(request.id, -32603, "Tool result serialization error")
+                    }
                 },
                 Err(e) => {
                     tracing::error!("Tool execution error for {}: {}", name, e);
@@ -515,7 +521,10 @@ impl McpServer {
         tracing::info!("New SSE session established: {}", session_id);
 
         let stream = ReceiverStream::new(rx).map(|msg| {
-            let json = serde_json::to_string(&msg).unwrap();
+            let json = serde_json::to_string(&msg).unwrap_or_else(|e| {
+                tracing::error!("Failed to serialize SSE JSON-RPC message: {}", e);
+                r#"{"jsonrpc":"2.0","error":{"code":-32603,"message":"Serialization error"},"id":null}"#.to_string()
+            });
             Ok::<Event, Infallible>(Event::default().event("message").data(json))
         });
 

@@ -1,3 +1,4 @@
+use anyhow::Context;
 use factory_application::workflows::deep_research::DeepSearchInput;
 use hatchet_sdk::Hatchet;
 use hatchet_sdk::Runnable;
@@ -14,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
+        .unwrap_or_default()
         .as_secs();
     let job_id = format!("ds-test-{}", timestamp);
     let mut query = "Research OpenZiti zero trust architectures in Rust applications".to_string();
@@ -42,7 +43,7 @@ async fn main() -> anyhow::Result<()> {
             "deep-search-workflow",
         )
         .build()
-        .unwrap()
+        .context("failed to build deep-search Hatchet workflow")?
         .run_no_wait(&input, None)
         .await
     {

@@ -5,7 +5,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::LazyLock;
 use uuid::Uuid;
+
+static SHA_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-fA-F0-9]{40,64}$").expect("valid static regex"));
+static REQ_ID_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(FR|SC)-[0-9]{3}$").expect("valid static regex"));
+static SHA256_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[a-fA-F0-9]{64}$").expect("valid static regex"));
 
 /// Explicit evidence classification hierarchy (DG-RVP-014 §3.2).
 /// Lower-level classes (e.g., `UNIT`) must never satisfy a higher-level requirement (e.g., `LIVE_RUNTIME`).
@@ -197,8 +205,7 @@ fn validate_revision_ref(rev: &RevisionRef, field_name: &str) -> Result<()> {
     if rev.repository.trim().is_empty() {
         bail!("{field_name}.repository must not be empty");
     }
-    let sha_re = Regex::new(r"^[a-fA-F0-9]{40,64}$").unwrap();
-    if !sha_re.is_match(&rev.commit) {
+    if !SHA_RE.is_match(&rev.commit) {
         bail!(
             "{field_name}.commit '{}' must be a 40-64 character hexadecimal SHA",
             rev.commit
@@ -219,8 +226,7 @@ pub fn validate_evidence_record(record: &EvidenceRecord, repo_root: Option<&Path
     if Uuid::parse_str(&record.evidence_id).is_err() {
         bail!("Invalid UUID for evidence_id '{}'", record.evidence_id);
     }
-    let req_re = Regex::new(r"^(FR|SC)-[0-9]{3}$").unwrap();
-    if !req_re.is_match(&record.requirement_id) {
+    if !REQ_ID_RE.is_match(&record.requirement_id) {
         bail!(
             "Invalid requirement_id '{}', expected ^(FR|SC)-[0-9]{{3}}$",
             record.requirement_id
@@ -397,7 +403,7 @@ pub fn validate_evidence_record(record: &EvidenceRecord, repo_root: Option<&Path
     if record.artifacts.is_empty() {
         bail!("artifacts must contain at least 1 item");
     }
-    let sha256_re = Regex::new(r"^[a-fA-F0-9]{64}$").unwrap();
+    let sha256_re = &*SHA256_RE;
     for artifact in &record.artifacts {
         if artifact.uri.trim().is_empty() {
             bail!("artifact.uri must not be empty");
@@ -540,8 +546,7 @@ pub fn validate_requirement_state(
             state.schema_version
         );
     }
-    let req_re = Regex::new(r"^(FR|SC)-[0-9]{3}$").unwrap();
-    if !req_re.is_match(&state.requirement_id) {
+    if !REQ_ID_RE.is_match(&state.requirement_id) {
         bail!("Invalid requirement_id '{}'", state.requirement_id);
     }
     let valid_statuses = ["OPEN", "IMPLEMENTED", "TESTED", "VERIFIED"];
