@@ -1,7 +1,13 @@
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Weak};
 use tokio::process::Command;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+
+static REPO_WORKTREE_LOCKS: LazyLock<std::sync::Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
 
 /// Represents an isolated git worktree checked out for a single Swarm execution lane.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,6 +118,24 @@ impl WorktreeManager {
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 
+    async fn acquire_repo_lock(&self) -> OwnedMutexGuard<()> {
+        let key = std::fs::canonicalize(&self.repo_root).unwrap_or_else(|_| self.repo_root.clone());
+        let lock = {
+            let mut map = REPO_WORKTREE_LOCKS
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+                existing
+            } else {
+                map.retain(|_, weak| weak.strong_count() > 0);
+                let created = Arc::new(AsyncMutex::new(()));
+                map.insert(key, Arc::downgrade(&created));
+                created
+            }
+        };
+        lock.lock_owned().await
+    }
+
     /// Provisions an isolated git worktree on ephemeral branch `swarm/<mission_id>/<lane_id>`.
     pub async fn provision_lane_worktree(
         &self,
@@ -127,8 +151,12 @@ impl WorktreeManager {
             anyhow::bail!("Invalid git base ref '{}'", start_point);
         }
 
+        // Serialize git worktree metadata mutations per repo_root because
+        // concurrent `git worktree add` processes race reading `.git/worktrees/*/commondir`.
+        let _guard = self.acquire_repo_lock().await;
+
         if lane_path.exists() {
-            let _ = self.prune_lane_worktree(mission_id, lane_id).await;
+            let _ = self.prune_lane_worktree_unlocked(mission_id, lane_id).await;
         }
 
         let lane_path_str = lane_path.to_string_lossy().to_string();
@@ -214,11 +242,11 @@ impl WorktreeManager {
         Ok(lanes)
     }
 
-    /// Removes a single lane worktree directory and prunes git worktree metadata.
-    pub async fn prune_lane_worktree(&self, mission_id: &str, lane_id: &str) -> anyhow::Result<()> {
-        Self::validate_identifier("mission_id", mission_id)?;
-        Self::validate_identifier("lane_id", lane_id)?;
-
+    async fn prune_lane_worktree_unlocked(
+        &self,
+        mission_id: &str,
+        lane_id: &str,
+    ) -> anyhow::Result<()> {
         let canonical_root = match std::fs::canonicalize(&self.worktree_root) {
             Ok(root) => root,
             Err(_) => return Ok(()),
@@ -238,12 +266,23 @@ impl WorktreeManager {
         Ok(())
     }
 
+    /// Removes a single lane worktree directory and prunes git worktree metadata.
+    pub async fn prune_lane_worktree(&self, mission_id: &str, lane_id: &str) -> anyhow::Result<()> {
+        Self::validate_identifier("mission_id", mission_id)?;
+        Self::validate_identifier("lane_id", lane_id)?;
+
+        let _guard = self.acquire_repo_lock().await;
+        self.prune_lane_worktree_unlocked(mission_id, lane_id).await
+    }
+
     /// Prunes every lane worktree under `mission_id` and cleans up its directory container.
     pub async fn prune_mission_worktrees(&self, mission_id: &str) -> anyhow::Result<usize> {
+        let _guard = self.acquire_repo_lock().await;
         let existing = self.list_mission_worktrees(mission_id).await?;
         let count = existing.len();
         for lane in &existing {
-            self.prune_lane_worktree(mission_id, &lane.lane_id).await?;
+            self.prune_lane_worktree_unlocked(mission_id, &lane.lane_id)
+                .await?;
         }
         let mission_dir = self.mission_dir(mission_id)?;
         if mission_dir.exists() {
