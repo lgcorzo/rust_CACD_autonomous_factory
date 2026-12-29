@@ -115,7 +115,7 @@ impl BridgeState {
             run_status: BridgeStatus::Idle,
             last_updated: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_secs(),
             a2a_entries: Vec::new(),
         }
@@ -173,7 +173,7 @@ impl BridgeState {
     ) -> anyhow::Result<()> {
         self.last_updated = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_secs();
 
         let content = serde_json::to_string_pretty(self)?;

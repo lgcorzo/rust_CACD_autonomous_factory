@@ -5,6 +5,7 @@ use crate::workflows::circuit_breaker::{
 };
 use crate::workspaces::synthesizer::{LaneBranchInput, SynthesisOutcome};
 use crate::workspaces::worktree::WorktreeManager;
+use anyhow::Context;
 use factory_core::SwarmConfig;
 use factory_core::security::CredentialSessionRef;
 use factory_core::security::frozen_repos::enforce_writable_repo;
@@ -180,6 +181,14 @@ impl MissionExecutionCoordinator {
         }
     }
 
+    fn lock_store(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, ()>, factory_core::error::FactoryError> {
+        self.lock.lock().map_err(|_| {
+            factory_core::error::FactoryError::Internal("Mission store mutex poisoned".to_string())
+        })
+    }
+
     fn load_store(&self) -> Result<PersistedMissionStoreData, factory_core::error::FactoryError> {
         if !self.state_path.exists() {
             return Ok(PersistedMissionStoreData::default());
@@ -238,7 +247,7 @@ impl MissionExecutionCoordinator {
         &self,
         mission_id: &str,
     ) -> Result<Option<PersistedMissionRecord>, factory_core::error::FactoryError> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock_store()?;
         let data = self.load_store()?;
         Ok(data.missions.get(mission_id).cloned())
     }
@@ -260,7 +269,7 @@ impl MissionExecutionCoordinator {
 
         // 1. Check idempotency / existing state before executing side effects
         {
-            let _guard = self.lock.lock().unwrap();
+            let _guard = self.lock_store()?;
             let mut data = self.load_store()?;
 
             if let Some(existing_id) = data.event_to_mission.get(event_key).cloned()
@@ -317,7 +326,7 @@ impl MissionExecutionCoordinator {
         let exec_res = runner().await;
 
         // 3. Persist outcome atomically
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock_store()?;
         let mut data = self.load_store()?;
         let rec = data.missions.get_mut(&mission_id).ok_or_else(|| {
             factory_core::error::FactoryError::Internal("Mission record disappeared".to_string())
@@ -353,7 +362,7 @@ impl MissionExecutionCoordinator {
         Fut: Future<Output = Result<String, factory_core::error::FactoryError>>,
     {
         {
-            let _guard = self.lock.lock().unwrap();
+            let _guard = self.lock_store()?;
             let mut data = self.load_store()?;
 
             if let Some(rec) = data.missions.get(mission_id) {
@@ -432,7 +441,7 @@ impl MissionExecutionCoordinator {
 
         let out = step_fn().await?;
 
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock_store()?;
         let mut data = self.load_store()?;
         if let Some(rec) = data.missions.get_mut(mission_id) {
             rec.completed_steps
@@ -449,7 +458,7 @@ impl MissionExecutionCoordinator {
         reason: &str,
         compensation: &str,
     ) -> Result<PersistedMissionRecord, factory_core::error::FactoryError> {
-        let _guard = self.lock.lock().unwrap();
+        let _guard = self.lock_store()?;
         let mut data = self.load_store()?;
         let rec = data
             .missions
@@ -693,7 +702,7 @@ pub fn create_mission_workflow(
     r2r_url: String,
     kafka_brokers: String,
     aethalgard_webhook_url: String,
-) -> Workflow<MissionInput, MissionOutput> {
+) -> anyhow::Result<Workflow<MissionInput, MissionOutput>> {
     let gitlab_token = std::env::var("GITLAB_API_TOKEN").unwrap_or_default();
     let gitlab_url =
         std::env::var("GITLAB_URL").unwrap_or_else(|_| "https://gitlab.com".to_string());
@@ -1456,7 +1465,7 @@ pub fn create_mission_workflow_with_clients(
     aethalgard_webhook_url: String,
     gl_client: Option<Arc<dyn GitlabClient>>,
     gh_client: Option<Arc<dyn GithubClient>>,
-) -> Workflow<MissionInput, MissionOutput> {
+) -> anyhow::Result<Workflow<MissionInput, MissionOutput>> {
     let supervisor = WorkflowSupervisor::new();
     let cancel_token_finops = supervisor.token();
     let cancel_token_sentry = supervisor.token();
@@ -1542,25 +1551,30 @@ pub fn create_mission_workflow_with_clients(
     }
 
     let mcp_client: Arc<dyn McpClient> = Arc::new(McpHttpClient::new(mcp_url));
-    let (r2r_user, r2r_pwd) = resolve_r2r_credentials("auto", None, None).unwrap_or_else(|e| {
-        panic!("Fatal configuration error: {}", e);
-    });
+    let (r2r_user, r2r_pwd) = resolve_r2r_credentials("auto", None, None)
+        .context("Fatal R2R credential configuration error")?;
 
     let r2r_client: Arc<dyn R2rClient> = Arc::new(HttpR2rClient::new(r2r_url, r2r_user, r2r_pwd));
     let kafka_client: Arc<dyn KafkaClient> = if kafka_brokers == "mock" || kafka_brokers.is_empty()
     {
         #[cfg(not(feature = "production"))]
         {
-            Arc::new(factory_infrastructure::SimpleMockKafkaClient::new(&kafka_brokers).unwrap())
+            Arc::new(
+                factory_infrastructure::SimpleMockKafkaClient::new(&kafka_brokers)
+                    .context("failed to initialize mock Kafka client")?,
+            )
         }
         #[cfg(feature = "production")]
         {
-            panic!(
+            anyhow::bail!(
                 "Mock Kafka client is not available in production builds. Please provide real brokers."
             );
         }
     } else {
-        Arc::new(factory_infrastructure::RdKafkaClient::new(&kafka_brokers).unwrap())
+        Arc::new(
+            factory_infrastructure::RdKafkaClient::new(&kafka_brokers)
+                .context("failed to initialize RdKafka client")?,
+        )
     };
 
     let aethalgard_client: Arc<dyn AethalgardClient> =
@@ -1829,7 +1843,7 @@ pub fn create_mission_workflow_with_clients(
         })
         .execution_timeout(std::time::Duration::from_secs(600))
         .build()
-        .unwrap();
+        .context("failed to build repo_fetch Hatchet task")?;
 
     // 1. Planning Phase (Rustant)
     let mcp_client_clone = mcp_client.clone();
@@ -2001,7 +2015,7 @@ pub fn create_mission_workflow_with_clients(
         })
         .execution_timeout(std::time::Duration::from_secs(1800))
         .build()
-        .unwrap()
+        .context("failed to build plan Hatchet task")?
         .add_parent(&repo_fetch_task);
 
     // 2. Coding Phase (ZeroClaw)
@@ -2724,7 +2738,7 @@ pub fn create_mission_workflow_with_clients(
         .execution_timeout(std::time::Duration::from_secs(1800))
         .retries(2)
         .build()
-        .unwrap()
+        .context("failed to build code Hatchet task")?
         .add_parent(&plan_task)
         .add_parent(&repo_fetch_task);
 
@@ -2915,7 +2929,7 @@ pub fn create_mission_workflow_with_clients(
         })
         .execution_timeout(std::time::Duration::from_secs(1800))
         .build()
-        .unwrap()
+        .context("failed to build synthesize Hatchet task")?
         .add_parent(&code_task);
 
     // 3. Validation Phase (ZeroClaw)
@@ -3550,7 +3564,7 @@ pub fn create_mission_workflow_with_clients(
         })
         .execution_timeout(std::time::Duration::from_secs(1800))
         .build()
-        .unwrap()
+        .context("failed to build validation Hatchet task")?
         .add_parent(&synthesize_task)
         .add_parent(&code_task)
         .add_parent(&repo_fetch_task);
@@ -3666,7 +3680,7 @@ pub fn create_mission_workflow_with_clients(
         .execution_timeout(std::time::Duration::from_secs(1800))
         .retries(2)
         .build()
-        .unwrap()
+        .context("failed to build review Hatchet task")?
         .add_parent(&validation_task)
         .add_parent(&code_task);
 
@@ -4172,23 +4186,23 @@ pub fn create_mission_workflow_with_clients(
         })
         .execution_timeout(std::time::Duration::from_secs(1800))
         .build()
-        .unwrap()
+        .context("failed to build delivery Hatchet task")?
         .add_parent(&review_task)
         .add_parent(&synthesize_task)
         .add_parent(&code_task);
 
-    hatchet
+    Ok(hatchet
         .workflow("darkgravitymission-dev-lgcorzo")
         .version("1.4.0".to_string())
         .build()
-        .unwrap()
+        .context("failed to build darkgravitymission-dev-lgcorzo Hatchet workflow")?
         .add_task(&repo_fetch_task)
         .add_task(&plan_task)
         .add_task(&code_task)
         .add_task(&synthesize_task)
         .add_task(&validation_task)
         .add_task(&review_task)
-        .add_task(&delivery_task)
+        .add_task(&delivery_task))
 }
 
 fn extract_delivery_artifacts(exec_out: &serde_json::Value) -> Vec<(String, String)> {

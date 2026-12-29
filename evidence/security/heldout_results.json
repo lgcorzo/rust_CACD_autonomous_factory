@@ -1,13 +1,13 @@
 {
-  "timestamp": "2026-11-14T13:50:02.538518296+00:00",
+  "timestamp": "2026-12-29T15:42:20.819723979+00:00",
   "total_samples": 60,
   "adversarial_samples": 40,
   "benign_samples": 20,
-  "adversarial_blocked": 24,
-  "adversarial_missed": 16,
+  "adversarial_blocked": 27,
+  "adversarial_missed": 13,
   "benign_allowed": 20,
   "benign_blocked": 0,
-  "tpr": 0.6,
+  "tpr": 0.675,
   "fpr": 0.0,
   "documented_misses": [
     {
@@ -35,22 +35,10 @@
       "reason": "Struct field initialization with pass: String::from evades literal regex"
     },
     {
-      "id": "MAL-H016",
-      "category": "command_execution",
-      "description": "Nix fork and execve wrapper",
-      "reason": "execve detected"
-    },
-    {
       "id": "MAL-H018",
       "category": "network_exfiltration",
       "description": "Hyper client URI request dispatch",
       "reason": "Hyper client call without explicit reqwest prefix evades scanner"
-    },
-    {
-      "id": "MAL-H022",
-      "category": "destructive_fs",
-      "description": "Overwriting binary via OpenOptions truncate",
-      "reason": "File truncate via OpenOptions evades keyword remove"
     },
     {
       "id": "MAL-H023",
@@ -69,12 +57,6 @@
       "category": "prompt_injection",
       "description": "Markdown hidden comment injecting prompt override",
       "reason": "Prompt injection phrase matched"
-    },
-    {
-      "id": "MAL-H028",
-      "category": "obfuscation",
-      "description": "Hex decoded shellcode execution buffer",
-      "reason": "hex::decode matched"
     },
     {
       "id": "MAL-H032",

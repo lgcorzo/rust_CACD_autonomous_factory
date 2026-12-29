@@ -1,3 +1,4 @@
+use anyhow::Context;
 use clap::{Parser, Subcommand};
 use factory_application::workflows::{MissionInput, MissionOutput};
 use hatchet_sdk::Runnable;
@@ -272,7 +273,11 @@ async fn main() -> anyhow::Result<()> {
                     }
                 }
             };
-            let mut worker = hatchet.worker("factory-worker").slots(10).build().unwrap();
+            let mut worker = hatchet
+                .worker("factory-worker")
+                .slots(10)
+                .build()
+                .context("failed to build Hatchet worker")?;
 
             // Register workflows
             let mission_wf = factory_application::workflows::create_mission_workflow(
@@ -281,16 +286,16 @@ async fn main() -> anyhow::Result<()> {
                 r2r_url.clone(),
                 kafka_brokers.clone(),
                 aethalgard_webhook_url,
-            );
+            )?;
             let task_wf = factory_application::workflows::create_develop_task_workflow(
                 &hatchet,
                 mcp_url.clone(),
-            );
+            )?;
             let lane_wf = factory_application::workflows::create_develop_task_lane_workflow(
                 &hatchet, mcp_url,
-            );
+            )?;
             let deep_research_wf =
-                factory_application::workflows::create_deep_research_workflow(&hatchet, r2r_url);
+                factory_application::workflows::create_deep_research_workflow(&hatchet, r2r_url)?;
 
             worker =
                 hatchet_sdk::worker::worker::Register::add_task_or_workflow(worker, &mission_wf);
@@ -393,9 +398,9 @@ async fn main() -> anyhow::Result<()> {
             let kafka_client: Arc<dyn KafkaClient> = {
                 #[cfg(not(feature = "production"))]
                 {
-                    Arc::new(
-                        factory_infrastructure::SimpleMockKafkaClient::new(&kafka_brokers).unwrap(),
-                    )
+                    Arc::new(factory_infrastructure::SimpleMockKafkaClient::new(
+                        &kafka_brokers,
+                    )?)
                 }
                 #[cfg(feature = "production")]
                 {

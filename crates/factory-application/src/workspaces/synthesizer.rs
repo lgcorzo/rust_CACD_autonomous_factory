@@ -4,7 +4,29 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::LazyLock;
 use tokio::process::Command;
+
+static RUST_FN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)(?:\s*->\s*([^\{\n;]+))?",
+    )
+    .expect("valid static regex")
+});
+static RUST_TYPE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)")
+        .expect("valid static regex")
+});
+static PY_FN_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)(?:\s*->\s*([^:\n]+))?\s*:",
+    )
+    .expect("valid static regex")
+});
+static PY_CLS_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?m)^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)(?:\(([^)]*)\))?\s*:")
+        .expect("valid static regex")
+});
 
 /// Input descriptor for a completed Swarm worker lane handed to Fan-In AST synthesis.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,11 +110,7 @@ impl AstSynthesizer {
         }
 
         if is_rust {
-            let fn_re = Regex::new(
-                r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(([^)]*)\)(?:\s*->\s*([^\{\n;]+))?",
-            )
-            .unwrap();
-            for cap in fn_re.captures_iter(content) {
+            for cap in RUST_FN_RE.captures_iter(content) {
                 let name = cap[1].to_string();
                 let params = normalize_ws(&cap[2]);
                 let ret = cap
@@ -108,11 +126,7 @@ impl AstSynthesizer {
                 });
             }
 
-            let type_re = Regex::new(
-                r"(?m)^\s*(?:pub(?:\([^)]*\))?\s+)?(struct|enum|trait)\s+([A-Za-z_][A-Za-z0-9_]*)",
-            )
-            .unwrap();
-            for cap in type_re.captures_iter(content) {
+            for cap in RUST_TYPE_RE.captures_iter(content) {
                 symbols.push(AstSymbol {
                     name: cap[2].to_string(),
                     signature: cap[1].to_string(),
@@ -122,11 +136,7 @@ impl AstSynthesizer {
                 });
             }
         } else if is_python {
-            let py_fn_re = Regex::new(
-                r"(?m)^\s*(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)(?:\s*->\s*([^:\n]+))?\s*:",
-            )
-            .unwrap();
-            for cap in py_fn_re.captures_iter(content) {
+            for cap in PY_FN_RE.captures_iter(content) {
                 let name = cap[1].to_string();
                 let params = normalize_ws(&cap[2]);
                 let ret = cap
@@ -142,10 +152,7 @@ impl AstSynthesizer {
                 });
             }
 
-            let py_cls_re =
-                Regex::new(r"(?m)^\s*class\s+([A-Za-z_][A-Za-z0-9_]*)(?:\(([^)]*)\))?\s*:")
-                    .unwrap();
-            for cap in py_cls_re.captures_iter(content) {
+            for cap in PY_CLS_RE.captures_iter(content) {
                 let bases = cap
                     .get(2)
                     .map(|m| normalize_ws(m.as_str()))

@@ -1,3 +1,4 @@
+use anyhow::Context;
 use async_openai::{
     Client,
     types::chat::{
@@ -43,7 +44,7 @@ pub struct ExecutionOutput {
 pub fn create_deep_research_workflow(
     hatchet: &Hatchet,
     r2r_url: String,
-) -> Workflow<DeepSearchInput, DeepSearchOutput> {
+) -> anyhow::Result<Workflow<DeepSearchInput, DeepSearchOutput>> {
     // R2R Client
     let r2r_user = std::env::var("R2R_SUPERUSER_EMAIL")
         .unwrap_or_else(|_| "admin@darkgravity.com".to_string());
@@ -262,12 +263,12 @@ pub fn create_deep_research_workflow(
         })
         .execution_timeout(std::time::Duration::from_secs(600))
         .build()
-        .unwrap();
+        .context("failed to build deep-research Hatchet task")?;
 
-    hatchet
+    Ok(hatchet
         .workflow("deep-search-workflow")
         .version("1.0.0".to_string())
         .build()
-        .unwrap()
-        .add_task(&research_task)
+        .context("failed to build deep-search-workflow Hatchet workflow")?
+        .add_task(&research_task))
 }
