@@ -288,7 +288,7 @@ impl VerifiableCredential {
         key_id: &str,
         nonce: Option<String>,
     ) -> crate::error::Result<()> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         use ed25519_dalek::Signer;
 
         let mut clone_no_proof = self.clone();
@@ -420,7 +420,7 @@ impl VerifiableCredential {
         now: DateTime<Utc>,
         verifying_key: &ed25519_dalek::VerifyingKey,
     ) -> crate::error::Result<VerificationOutcome> {
-        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
         use ed25519_dalek::{Signature, Verifier};
 
         let proof = match &self.proof {

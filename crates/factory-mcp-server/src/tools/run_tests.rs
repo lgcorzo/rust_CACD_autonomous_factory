@@ -3,7 +3,7 @@ use crate::sandbox::SandboxDriver;
 use crate::tools::Tool;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -98,7 +98,7 @@ fn validate_and_parse_test_command(
             return Err(format!(
                 "Unapproved test runner executable '{}'; allowed runners are cargo, rustc, rustfmt, pytest, python3, python, ruff, npm, npx, go, gofmt",
                 exe
-            ))
+            ));
         }
     };
 

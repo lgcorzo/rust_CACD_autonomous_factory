@@ -4,16 +4,16 @@ use axum::{
     http::{Request, StatusCode},
 };
 use factory_mcp_server::github_webhook::{
-    verify_github_signature, MissionDispatchReceipt, WebhookMissionDispatcher,
+    MissionDispatchReceipt, WebhookMissionDispatcher, verify_github_signature,
 };
-use factory_mcp_server::{build_mcp_router, McpServer};
+use factory_mcp_server::{McpServer, build_mcp_router};
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::Sha256;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 use tower::ServiceExt;
 

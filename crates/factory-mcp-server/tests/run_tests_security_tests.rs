@@ -1,12 +1,12 @@
 use async_trait::async_trait;
 use factory_mcp_server::protocol::McpContent;
 use factory_mcp_server::sandbox::{ExecutionResult, SandboxDriver, SubprocessDriver};
-use factory_mcp_server::tools::run_tests::RunTestsTool;
 use factory_mcp_server::tools::Tool;
-use serde_json::{json, Value};
+use factory_mcp_server::tools::run_tests::RunTestsTool;
+use serde_json::{Value, json};
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
 };
 
 struct RecordingSandboxDriver {

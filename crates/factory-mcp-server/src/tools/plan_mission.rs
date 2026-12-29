@@ -1,14 +1,14 @@
 use crate::protocol::{CallToolResult, McpContent};
 use crate::tools::Tool;
 use async_openai::{
+    Client,
     types::chat::{
         ChatCompletionRequestSystemMessageArgs, ChatCompletionRequestUserMessageArgs,
         CreateChatCompletionRequestArgs, ResponseFormat,
     },
-    Client,
 };
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use factory_core::FinOpsTag;
 use reqwest::header::{HeaderMap, HeaderValue};

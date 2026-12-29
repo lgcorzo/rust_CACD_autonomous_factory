@@ -1,6 +1,6 @@
 //! Shared FinOps virtual-tag (`x-vtags-*`) and LiteLLM metadata helpers for mission attribution.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 pub const FACTORY_USER_ALIAS: &str = "dark-gravity-factory";
 
@@ -68,15 +68,21 @@ mod tests {
     #[test]
     fn test_finops_headers_and_metadata_attachment() {
         let headers = finops_vtag_headers("m-123", "zeroclaw", Some("lgcorzo/demo"));
-        assert!(headers
-            .iter()
-            .any(|(k, v)| k == "x-vtag-mission-id" && v == "m-123"));
-        assert!(headers
-            .iter()
-            .any(|(k, v)| k == "x-vtag-agent-role" && v == "zeroclaw"));
-        assert!(headers
-            .iter()
-            .any(|(k, v)| k == "x-vtag-repo" && v == "lgcorzo/demo"));
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "x-vtag-mission-id" && v == "m-123")
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "x-vtag-agent-role" && v == "zeroclaw")
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(k, v)| k == "x-vtag-repo" && v == "lgcorzo/demo")
+        );
 
         let mut body = json!({ "model": "test", "messages": [] });
         attach_finops_metadata(&mut body, "m-123", "zeroclaw", Some("lgcorzo/demo"));

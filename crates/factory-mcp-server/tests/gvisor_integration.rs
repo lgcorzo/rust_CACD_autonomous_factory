@@ -1,7 +1,7 @@
 use factory_mcp_server::sandbox::{GvisorK8sDriver, SandboxDriver};
-use factory_mcp_server::tools::run_tests::RunTestsTool;
 use factory_mcp_server::tools::Tool;
-use serde_json::{json, Value};
+use factory_mcp_server::tools::run_tests::RunTestsTool;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[tokio::test]

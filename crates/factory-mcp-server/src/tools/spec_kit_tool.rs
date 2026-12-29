@@ -2,7 +2,7 @@ use crate::protocol::CallToolResult;
 use crate::tools::Tool;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -481,18 +481,22 @@ mod tests {
         );
         r1.unwrap();
         r2.unwrap();
-        assert!(base
-            .join("speckit-missions/mission-alpha/.specify/init-options.json")
-            .exists());
-        assert!(base
-            .join("speckit-missions/mission-beta/.specify/init-options.json")
-            .exists());
-        assert!(base
-            .join("speckit-missions/mission-alpha/specs/spec.md")
-            .exists());
-        assert!(base
-            .join("speckit-missions/mission-beta/specs/spec.md")
-            .exists());
+        assert!(
+            base.join("speckit-missions/mission-alpha/.specify/init-options.json")
+                .exists()
+        );
+        assert!(
+            base.join("speckit-missions/mission-beta/.specify/init-options.json")
+                .exists()
+        );
+        assert!(
+            base.join("speckit-missions/mission-alpha/specs/spec.md")
+                .exists()
+        );
+        assert!(
+            base.join("speckit-missions/mission-beta/specs/spec.md")
+                .exists()
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }

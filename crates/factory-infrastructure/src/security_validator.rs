@@ -179,22 +179,28 @@ mod tests {
 
         // Test with hex signature
         let hex_sig = hex::encode(signature.to_bytes());
-        assert!(validator
-            .validate_git_commit_payload(commit_payload, &hex_sig)
-            .unwrap());
+        assert!(
+            validator
+                .validate_git_commit_payload(commit_payload, &hex_sig)
+                .unwrap()
+        );
 
         // Test with base64 signature
         use base64::Engine;
         let b64_sig = base64::engine::general_purpose::STANDARD.encode(signature.to_bytes());
-        assert!(validator
-            .validate_git_commit_payload(commit_payload, &b64_sig)
-            .unwrap());
+        assert!(
+            validator
+                .validate_git_commit_payload(commit_payload, &b64_sig)
+                .unwrap()
+        );
 
         // Test with tampered commit payload
         let tampered_payload = b"tree 0000000000000000000000000000000000000000\nauthor Attacker";
-        assert!(!validator
-            .validate_git_commit_payload(tampered_payload, &hex_sig)
-            .unwrap());
+        assert!(
+            !validator
+                .validate_git_commit_payload(tampered_payload, &hex_sig)
+                .unwrap()
+        );
     }
 
     #[tokio::test]

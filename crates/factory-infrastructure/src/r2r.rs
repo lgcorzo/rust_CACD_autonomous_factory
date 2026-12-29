@@ -381,8 +381,10 @@ mod tests {
         assert!(result.contains("Chunk A"));
         assert!(result.contains("## Knowledge Graph Context"));
         assert!(result.contains("[Entity] **RustantAgent**: Planner agent"));
-        assert!(result
-            .contains("[Community] **Factory Pipeline**: Orchestrated 6-stage CI/CD pipeline"));
+        assert!(
+            result
+                .contains("[Community] **Factory Pipeline**: Orchestrated 6-stage CI/CD pipeline")
+        );
     }
 
     #[tokio::test]
@@ -458,11 +460,13 @@ mod tests {
             .await;
 
         assert!(client.search("first").await.unwrap().contains("Cached hit"));
-        assert!(client
-            .search("second")
-            .await
-            .unwrap()
-            .contains("Cached hit"));
+        assert!(
+            client
+                .search("second")
+                .await
+                .unwrap()
+                .contains("Cached hit")
+        );
     }
 
     #[tokio::test]

@@ -518,18 +518,26 @@ mod tests {
         assert_eq!(micro.max_ephemeral_storage_mib, 100);
         assert_eq!(micro.ttl_seconds_after_finished, 60);
         assert!(micro.validate_container_resources(30, 250, 100, 60).is_ok());
-        assert!(micro
-            .validate_container_resources(31, 250, 100, 60)
-            .is_err());
-        assert!(micro
-            .validate_container_resources(30, 251, 100, 60)
-            .is_err());
-        assert!(micro
-            .validate_container_resources(30, 250, 101, 60)
-            .is_err());
-        assert!(micro
-            .validate_container_resources(30, 250, 100, 61)
-            .is_err());
+        assert!(
+            micro
+                .validate_container_resources(31, 250, 100, 60)
+                .is_err()
+        );
+        assert!(
+            micro
+                .validate_container_resources(30, 251, 100, 60)
+                .is_err()
+        );
+        assert!(
+            micro
+                .validate_container_resources(30, 250, 101, 60)
+                .is_err()
+        );
+        assert!(
+            micro
+                .validate_container_resources(30, 250, 100, 61)
+                .is_err()
+        );
         assert!(micro.validate_sidecar_resources(20, 100).is_ok());
         assert!(micro.validate_sidecar_resources(21, 100).is_err());
         assert!(micro.validate_sidecar_resources(20, 101).is_err());
@@ -540,12 +548,16 @@ mod tests {
         assert_eq!(compile.max_cpu_millis, 500);
         assert_eq!(compile.max_ephemeral_storage_mib, 1024);
         assert_eq!(compile.ttl_seconds_after_finished, 300);
-        assert!(compile
-            .validate_container_resources(512, 500, 1024, 300)
-            .is_ok());
-        assert!(compile
-            .validate_container_resources(513, 500, 1024, 300)
-            .is_err());
+        assert!(
+            compile
+                .validate_container_resources(512, 500, 1024, 300)
+                .is_ok()
+        );
+        assert!(
+            compile
+                .validate_container_resources(513, 500, 1024, 300)
+                .is_err()
+        );
     }
 
     #[test]
@@ -558,17 +570,21 @@ mod tests {
         assert!(!policy.is_self_edit_forbidden("lgcorzo/mlops-python-package"));
 
         assert!(policy.validate_hop_and_trace(1, "rustant", &[]).is_ok());
-        assert!(policy
-            .validate_hop_and_trace(
-                3,
-                "zeroclaw",
-                &["rustant".to_string(), "aethalgard".to_string()]
-            )
-            .is_ok());
+        assert!(
+            policy
+                .validate_hop_and_trace(
+                    3,
+                    "zeroclaw",
+                    &["rustant".to_string(), "aethalgard".to_string()]
+                )
+                .is_ok()
+        );
         assert!(policy.validate_hop_and_trace(4, "zeroclaw", &[]).is_err());
-        assert!(policy
-            .validate_hop_and_trace(2, "rustant", &["rustant".to_string()])
-            .is_err());
+        assert!(
+            policy
+                .validate_hop_and_trace(2, "rustant", &["rustant".to_string()])
+                .is_err()
+        );
         assert!(policy.validate_jit_ttl(300).is_ok());
         assert!(policy.validate_jit_ttl(0).is_err());
         assert!(policy.validate_jit_ttl(301).is_err());

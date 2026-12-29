@@ -1,4 +1,4 @@
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 use factory_core::security::JitToken;
 use std::hint::black_box;
 use zeroize::Zeroize;

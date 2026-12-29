@@ -1,4 +1,4 @@
-use factory_mcp_server::{build_mcp_router, McpServer};
+use factory_mcp_server::{McpServer, build_mcp_router};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;

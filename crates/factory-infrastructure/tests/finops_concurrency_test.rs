@@ -72,12 +72,16 @@ fn test_finops_rejects_invalid_negative_nan_or_infinite_amounts() {
 
     // Reject negative, NaN, or infinite estimated_cost in check_and_reserve_budget
     assert!(store.check_and_reserve_budget("neg-cost", -5.0).is_err());
-    assert!(store
-        .check_and_reserve_budget("nan-cost", f64::NAN)
-        .is_err());
-    assert!(store
-        .check_and_reserve_budget("inf-cost", f64::INFINITY)
-        .is_err());
+    assert!(
+        store
+            .check_and_reserve_budget("nan-cost", f64::NAN)
+            .is_err()
+    );
+    assert!(
+        store
+            .check_and_reserve_budget("inf-cost", f64::INFINITY)
+            .is_err()
+    );
 
     let state = store.read_state().unwrap();
     assert!(
@@ -203,18 +207,22 @@ fn test_finops_fail_closed_on_corrupt_truncated_unavailable_and_recovers_after_r
     let blocker = dir.join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
     let unavailable = FileFinOpsStopStore::new(blocker.join("state.json"));
-    assert!(unavailable
-        .check_and_reserve_budget("no-storage", 1.0)
-        .is_err());
+    assert!(
+        unavailable
+            .check_and_reserve_budget("no-storage", 1.0)
+            .is_err()
+    );
     assert!(unavailable.write_state(false, None, 0.0, 50.0).is_err());
 
     // Concurrent stop-state latch vs reservations: once halted, every reservation is rejected
     restarted
         .write_state(true, Some("operator stop".into()), 15.0, 50.0)
         .unwrap();
-    assert!(restarted
-        .check_and_reserve_budget("post-halt", 0.0)
-        .is_err());
+    assert!(
+        restarted
+            .check_and_reserve_budget("post-halt", 0.0)
+            .is_err()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

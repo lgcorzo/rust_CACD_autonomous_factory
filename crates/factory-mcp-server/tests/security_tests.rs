@@ -1,7 +1,7 @@
 use factory_mcp_server::protocol::McpContent;
-use factory_mcp_server::tools::security_review::SecurityReviewTool;
 use factory_mcp_server::tools::Tool;
-use serde_json::{json, Value};
+use factory_mcp_server::tools::security_review::SecurityReviewTool;
+use serde_json::{Value, json};
 
 #[tokio::test]
 #[ignore = "Requires LiteLLM gateway"]
@@ -17,11 +17,13 @@ async fn test_security_review_sql_injection() {
     let content: Value = serde_json::from_str(text).unwrap();
 
     assert_eq!(content["status"], "rejected");
-    assert!(content["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["rule"] == "A03:Injection - SQL"));
+    assert!(
+        content["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "A03:Injection - SQL")
+    );
 }
 
 #[tokio::test]
@@ -38,11 +40,13 @@ async fn test_security_review_command_injection() {
     let content: Value = serde_json::from_str(text).unwrap();
 
     assert_eq!(content["status"], "rejected");
-    assert!(content["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["rule"] == "A03:Injection - Command"));
+    assert!(
+        content["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "A03:Injection - Command")
+    );
 }
 
 #[tokio::test]
@@ -58,11 +62,13 @@ async fn test_security_review_hardcoded_secret() {
     };
     let content: Value = serde_json::from_str(text).unwrap();
 
-    assert!(content["findings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["rule"] == "A02:Crypto - Hardcoded Secret"));
+    assert!(
+        content["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["rule"] == "A02:Crypto - Hardcoded Secret")
+    );
 }
 
 #[tokio::test]

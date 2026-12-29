@@ -2,7 +2,7 @@ use crate::protocol::CallToolResult;
 use crate::tools::Tool;
 use async_trait::async_trait;
 use factory_infrastructure::GitlabClient;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 pub struct SpecKitTasksToIssuesTool {

@@ -12,7 +12,7 @@ pub mod security_policy;
 pub mod toolchain;
 
 pub use config::{
-    AgentModelConfig, InferencePriorityClass, SwarmConfig, INFERENCE_PRIORITY_HEADER,
+    AgentModelConfig, INFERENCE_PRIORITY_HEADER, InferencePriorityClass, SwarmConfig,
 };
 
 /// Metadata for tracing and versioning.
