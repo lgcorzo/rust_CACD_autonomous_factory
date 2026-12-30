@@ -5,7 +5,7 @@ publish = false
 edition = "2024"
 
 [features]
-test-utils = []
+test-utils = ["dep:mockall", "dep:wiremock"]
 production = []
 
 [dependencies]
@@ -23,9 +23,8 @@ aws-sdk-s3 = { version = "1.141.0", default-features = false, features = ["rt-to
 zeroize = { version = "1.8.1", features = ["derive"] }
 reqwest = { version = "0.13", features = ["json", "stream", "form", "query"] }
 futures-util = "0.3"
-mockall = { workspace = true }
-tokio-test = { workspace = true }
-wiremock = { workspace = true }
+mockall = { workspace = true, optional = true }
+wiremock = { workspace = true, optional = true }
 openssl = { workspace = true }
 rdkafka = { workspace = true, features = ["cmake-build"] }
 uuid = { workspace = true, features = ["v4"] }
@@ -42,5 +41,7 @@ fs2 = "0.4"
 [dev-dependencies]
 factory-infrastructure = { path = ".", features = ["test-utils"] }
 rand = "0.10"
+tokio-test = { workspace = true }
+wiremock = { workspace = true }
 
 
