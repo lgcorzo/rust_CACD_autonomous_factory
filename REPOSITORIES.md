@@ -22,7 +22,7 @@ Dark Gravity Autonomous Software Factory
 │   ├── llmops-python-package          # ISO 42010/15289 LLMOps platform (Hatchet DSL, MCP registry, OpenWiki)
 │   └── fastapi-autogen-team           # High-throughput Rust (Axum + Rig) streaming SSE multi-agent squad service
 │
-└── Maintained Sovereign Infrastructure Forks (42 forks under MAINTAINED_FORK_PROFILE)
+└── Maintained Sovereign Infrastructure Forks (41 forks under MAINTAINED_FORK_PROFILE: 40 active + kes archived/FROZEN_READONLY)
     ├── R2R-Engine / R2R-Application   # Hybrid pgvector + Leiden GraphRAG corporate memory
     ├── dark-litellm                   # Sovereign LLM router & FinOps X-Vtag priority policy gateway
     ├── deepwiki-rs                    # Tree-sitter Rust AST analyzer & Orphan Symbol Rate (OSR < 5%) verifier
@@ -37,8 +37,8 @@ Dark Gravity Autonomous Software Factory
 |---|---|---|---|---|---|---|
 | `rust_CACD_autonomous_factory` | `core_factory` | Rust | Core CA/CD orchestrator, CRD operator, Hatchet DAG & runtime MCP | `public` | Original | `speckit-superpowers-bridge`, Hatchet, Kafka, R2R, gVisor |
 | `Internal GitOps Control Plane` | `private_gitops` | YAML | FluxCD v2 reconciler, SealedSecrets, OpenZiti & NetworkPolicies | `private` | Original (`DOC-011` alias) | `rust_CACD_autonomous_factory`, Vault, Keycloak, MinIO |
-| `Internal Incident Remediation Service` | `private_gitops` | Python | FluxCD alert classifier & automated patch synthesis daemon | `private` | Original (`DOC-011` alias) | Internal GitOps Control Plane, MLflow, Dark-LiteLLM |
-| `speckit-superpowers-bridge` | `orchestration_bridge` | Shell/Markdown | Spec-Kit (`WHAT`) <-> Superpowers (`HOW`) handoff & guard contract | `public` | Original | `spec-kit`, `superpowers`, `rust_CACD_autonomous_factory` |
+| `Internal Incident Remediation Service` | `private_gitops` | Rust | FluxCD alert classifier & automated patch synthesis daemon | `private` | Original (`DOC-011` alias) | Internal GitOps Control Plane, MLflow, Dark-LiteLLM |
+| `speckit-superpowers-bridge` | `orchestration_bridge` | Shell/Markdown | Spec-Kit (`WHAT`) <-> Superpowers (`HOW`) handoff & guard contract | `public` | `MAINTAINED_FORK_PROFILE` | `spec-kit`, `superpowers`, `rust_CACD_autonomous_factory` |
 | `lgcorzo.github.io` | `public_portal` | HTML/Python/Rust | Portal, `/docs/auditor/`, KG, Metrics & `dark-gravity-mcp` crate | `public` | Original | `rust_CACD_autonomous_factory`, `R2R-Engine` |
 | `lgcorzo` | `public_portal` | Markdown | GitHub Profile ecosystem entry & topology overview | `public` | Original | `lgcorzo.github.io`, `rust_CACD_autonomous_factory` |
 | `mlops-python-package` | `owned_domain` | Python | Enterprise MLOps reference & mission target (`#476`, `#478`) | `public` | Original | `rust_CACD_autonomous_factory`, MLflow, R2R |
@@ -52,6 +52,6 @@ Dark Gravity Autonomous Software Factory
 
 ## Portfolio Statistics & Fork Policy (`data/canonical-claims.json`)
 
-- **Canonical Public Portfolio**: `64` public GitHub repositories = `22` original + `42` maintained forks (`5` fork categories: `4` agent/spec tooling, `5` memory/docs/gateway, `10` storage platform, `17` Go libraries, `6` experiments/learning).
-- **Portfolio Baselines**: `69` historical baseline (with `5` private/archived repos); `72` Spec `004` inventory (`66` public + `6` private).
+- **Canonical Public Portfolio**: `63` public GitHub repositories = `22` non-fork (`21` active + `1` archived `devops_job_shop_scheduling`) + `41` forks (`40` active + `1` archived `kes`) = `61` active + `2` archived (`5` fork categories: `4` agent/spec tooling, `5` memory/docs/gateway, `9` storage platform, `17` Go libraries, `6` experiments/learning).
+- **Portfolio Baselines**: `69` historical baseline (with `5` private/archived repos); `71` Spec `004` inventory (`63` public + `8` private).
 - **Fork Governance**: Active maintained forks follow `MAINTAINED_FORK_PROFILE` (preserve upstream paths and `LICENSE`, no `upstream` remote, Fork Notice preamble, Private Security Advisories, `[agent]` commit prefix); `lgcorzo/kes` stays permanently `FROZEN_READONLY`.

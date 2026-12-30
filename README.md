@@ -10,12 +10,12 @@
 
 Kubernetes-native, Continuous Agentic / Continuous Deployment (CA/CD) orchestrator in Rust that replaces ad-hoc *"vibe coding"* with **Spec-Driven Orchestration** (`spec-kit` + `speckit-superpowers-bridge`), **deterministic testing** inside `gVisor` (`runsc`) sandboxes, and strict **Human-in-the-Loop (HITL)** review before a single line of code is merged.
 
-**Status (`checked 2026-12-29`, `main` at `af839a12`):** `Live observed` on single-node lab cluster (latest release `v0.3.7`, tag commit `af839a12`; historical E2E provenance run observed on `v0.3.4`, `0a191808`) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
+**Status (`checked 2026-12-30`, `main` at `777ffe0c`):** `Live observed` on single-node lab cluster for core Hatchet DAG (latest release `v0.3.7`, tag commit `af839a12`; historical E2E provenance run observed on `v0.3.4`, `0a191808`; `FR-008`/`CTRL-02` gVisor isolation stays `TESTED` while `AUD-010` is open) · No third-party certification (EU AI Act, SOC 2, ISO) or independent verification is claimed.
 
 ## What / Why / Status
 - **What:** A 5-crate Rust workspace (`factory-core`, `factory-application`, `factory-mcp-server`, `factory-infrastructure`, `factory-cli`) executing **5 durable Hatchet steps after Kafka ingestion (6 stages end to end)** with **Spec-Driven Development (SDD)** task-wave planning (`partition_execution_waves()`).
 - **Why:** Prevent machine-speed technical debt by enforcing spec-driven orchestration, deterministic testing and security checkpoints, `gVisor` (`runsc`) execution boundaries, and strict Human-in-the-Loop (HITL) merge gates.
-- **Status:** Core 5-step Hatchet DAG and `gVisor` resource clamping are `Live observed`; portfolio-wide autonomous rollout across 63 public repositories and multi-node chaos/soak drills remain `Designed` / experimental.
+- **Status:** Core 5-step Hatchet DAG is `Live observed`; `FR-008`/`CTRL-02` `gVisor` isolation remains `TESTED` while `AUD-010` is open; portfolio-wide autonomous rollout across 63 public repositories and multi-node chaos/soak drills remain `Designed` / experimental.
 
 ## Architecture
 
@@ -43,7 +43,7 @@ cargo test --workspace
 
 ## Portfolio Execution Model: 5 Sequential Waves (Spec 004)
 
-To avoid dependency drift, cluster contention, and unreviewed parallel churn across **63 public repositories** (`61` active: `20` non-fork [original + derived mirrors] + `41` maintained forks, plus `2` archived: `lgcorzo/kes` and `lgcorzo/devops_job_shop_scheduling`), Dark Gravity organizes the portfolio into 5 prioritized rollout waves (`Designed` / experimental portfolio model; task-level SDD execution waves within a mission are implemented in Rust via `partition_execution_waves()`, while end-to-end autonomous management of all 63 public repositories remains experimental):
+To avoid dependency drift, cluster contention, and unreviewed parallel churn across **63 public repositories** (`61` active: `21` active non-fork [original + derived mirrors] + `40` active maintained forks, plus `2` archived: `lgcorzo/kes` and `lgcorzo/devops_job_shop_scheduling`), Dark Gravity organizes the portfolio into 5 prioritized rollout waves (`Designed` / experimental portfolio model; task-level SDD execution waves within a mission are implemented in Rust via `partition_execution_waves()`, while end-to-end autonomous management of all 63 public repositories remains experimental):
 
 | Wave | Scope | Role in Portfolio |
 | :--- | :--- | :--- |
@@ -56,14 +56,14 @@ To avoid dependency drift, cluster contention, and unreviewed parallel churn acr
 ### Knowing When NOT to Act (Safety Guardrails)
 - **Frozen Archives:** Repositories such as `lgcorzo/kes` (`FROZEN_READONLY`) remain permanently read-only and excluded from automated mutations.
 - **Self-Referential Safety Guard:** Missions targeting the factory's own core repository trigger heightened scrutiny and mandatory manual human merge gates.
-- **Non-Intrusive Fork Governance:** Maintained forks (`41` active) preserve upstream directory layouts and `LICENSE` files, omit `upstream` remotes, and avoid intrusive scaffolding (`MAINTAINED_FORK_PROFILE`).
+- **Non-Intrusive Fork Governance:** Maintained forks (`40` active; `41` total public forks including archived `kes`) preserve upstream directory layouts and `LICENSE` files, omit `upstream` remotes, and avoid intrusive scaffolding (`MAINTAINED_FORK_PROFILE`).
 
 ## Sandbox Profiles
 
 | Profile | CPU Limit | Memory Limit | Workload |
 | :--- | :--- | :--- | :--- |
 | **Micro-sandbox** | `250m` | `30Mi` | Lightweight agent tooling & policy checks |
-| **Compilation sandbox** | `500m` | `512Mi` | Rust/Python compilation & test execution |
+| **Compilation sandbox** | `500m` baseline (`2000m` Spec 013) | `512Mi` baseline (`4Gi` Spec 013; `8Gi` / `4000m` large-build) | Rust/Python compilation & test execution |
 
 ## Evidence Table
 
@@ -71,7 +71,7 @@ To avoid dependency drift, cluster contention, and unreviewed parallel churn acr
 | :--- | :--- | :--- | :--- |
 | 5-crate Rust workspace compiles | `CI tested` | [`Cargo.toml`](Cargo.toml) | `cargo check --workspace` |
 | 5 durable Hatchet steps after Kafka ingestion (6 stages end to end) | `Live observed` | [`autonomous_mission.rs`](crates/factory-application/src/workflows/autonomous_mission.rs) | `grep -n '\.task(' crates/factory-application/src/workflows/autonomous_mission.rs` |
-| `gVisor` (`runsc`) sandbox profiles (`30Mi/250m`, `512Mi/500m`) | `Live observed` | [`evidence/security-tests.md`](evidence/security-tests.md) | `cat evidence/security-tests.md` |
+| `gVisor` (`runsc`) sandbox profiles (`30Mi/250m`; `512Mi/500m` baseline, `4Gi/2000m` & `8Gi/4000m` Spec 013) | `CI tested` (`AUD-010` open) | [`evidence/security-tests.md`](evidence/security-tests.md) | `cat evidence/security-tests.md` |
 | Interrupted-mission & broken-test recovery | `Live observed` | [`evidence/reliability-tests.md`](evidence/reliability-tests.md) | `cat evidence/reliability-tests.md` |
 | Secret-redaction & adversarial corpus | `CI tested` | [`evidence/security/heldout_results.json`](evidence/security/heldout_results.json) | `cat evidence/security/heldout_results.json` |
 
