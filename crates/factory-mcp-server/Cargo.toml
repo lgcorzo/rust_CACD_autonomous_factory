@@ -24,8 +24,6 @@ uuid = { workspace = true }
 dotenv = "0.15"
 async-openai = { version = "0.43.0", features = ["full"] }
 regex = "1.10"
-mockall = { workspace = true }
-tokio-test = { workspace = true }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 serde_yaml = "0.9"
@@ -45,4 +43,6 @@ test-insecure-host = []
 rustls = { version = "0.23.41", features = ["ring"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+mockall = { workspace = true }
+tokio-test = { workspace = true }
 wiremock = { workspace = true }

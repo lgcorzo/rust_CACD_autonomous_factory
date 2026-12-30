@@ -21,7 +21,6 @@ async-trait = "0.1"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 futures = "0.3"
 hatchet-sdk = { workspace = true }
-mockall = { workspace = true }
 prost = { workspace = true }
 reqwest = { version = "0.13", features = ["json", "stream", "multipart"] }
 async-openai = { version = "0.43.0", features = ["full"] }
@@ -33,10 +32,11 @@ rand = "0.10"
 sha2 = "0.11"
 fs2 = "0.4"
 
-tokio-test = { workspace = true }
 chrono.workspace = true
 regex = { workspace = true }
 
 [dev-dependencies]
 factory-infrastructure = { path = "../factory-infrastructure", features = ["test-utils"] }
+mockall = { workspace = true }
+tokio-test = { workspace = true }
 wiremock = { workspace = true }
