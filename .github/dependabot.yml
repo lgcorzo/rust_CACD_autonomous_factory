@@ -1,9 +1,21 @@
 version: 2
 updates:
-  - package-ecosystem: "cargo"
-    directory: "/"
-    schedule:
-      interval: "daily"
-    ignore:
-      - dependency-name: "rustls-webpki"
-        versions: ["< 0.102.0"]
+- package-ecosystem: cargo
+  directory: /
+  schedule:
+    interval: weekly
+    day: monday
+    time: "03:00"
+    timezone: UTC
+  open-pull-requests-limit: 3
+  groups:
+    cargo-minor-and-patch:
+      patterns:
+      - '*'
+      update-types:
+      - minor
+      - patch
+  ignore:
+  - dependency-name: rustls-webpki
+    versions:
+    - < 0.102.0
