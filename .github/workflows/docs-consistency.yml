@@ -4,10 +4,24 @@ on:
   pull_request:
     paths:
       - "README.md"
+      - "DARK_GRAVITY_MANIFEST.md"
+      - "AGENTS.md"
+      - "REPOSITORIES.md"
       - "wiki/**"
       - "docs/**"
   push:
     branches: [main]
+    paths:
+      - "README.md"
+      - "DARK_GRAVITY_MANIFEST.md"
+      - "AGENTS.md"
+      - "REPOSITORIES.md"
+      - "wiki/**"
+      - "docs/**"
+
+concurrency:
+  group: "docs-consistency-${{ github.ref }}"
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -21,3 +35,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: python3 scripts/check_docs_consistency.py
+
+  doc-guard:
+    uses: lgcorzo/lgcorzo.github.io/.github/workflows/_reusable-doc-guard.yml@main
