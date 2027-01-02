@@ -3826,9 +3826,10 @@ pub fn create_mission_workflow_with_clients(
                                 }
 
                                 // 2. Commit delivered mission artifacts
-                                let commit_msg = format!(
-                                    "feat: [Dark Gravity] autonomous mission delivery\n\nCloses #{}",
-                                    issue_number
+                                let commit_msg = format_agent_commit_message(
+                                    "deliver autonomous mission artifacts",
+                                    &mission_id,
+                                    Some(issue_number),
                                 );
                                 let actions = vec![GitlabCommitAction {
                                     action: "create".to_string(),
@@ -3845,10 +3846,7 @@ pub fn create_mission_workflow_with_clients(
                                 }
 
                                 // 3. Open Merge Request
-                                let mr_title = format!(
-                                    "feat: [Dark Gravity] autonomous mission for issue #{}",
-                                    issue_number
-                                );
+                                let mr_title = format_agent_pr_title(issue_number);
                                 let mr_desc = format!(
                                     "Closes #{}\n\nAutomated delivery by Dark Gravity autonomous CA/CD factory.\nMission ID: `{}`",
                                     issue_number, mission_id
@@ -3960,7 +3958,11 @@ pub fn create_mission_workflow_with_clients(
                                                 repo,
                                                 &p,
                                                 &branch_name,
-                                                &format!("[agent] deliver {} for mission {}", p, mission_id),
+                                                &format_agent_commit_message(
+                                                    &format!("deliver {p}"),
+                                                    &mission_id,
+                                                    None,
+                                                ),
                                                 &c,
                                             )
                                             .await
@@ -4076,7 +4078,11 @@ pub fn create_mission_workflow_with_clients(
                                                 repo,
                                                 &format!("evidence/missions/{}.md", mission_id),
                                                 &branch_name,
-                                                &format!("[agent] deliver mission {} for #{}", mission_id, issue_number),
+                                                &format_agent_commit_message(
+                                                    &format!("record evidence for #{issue_number}"),
+                                                    &mission_id,
+                                                    None,
+                                                ),
                                                 &mission_doc,
                                             )
                                             .await
@@ -4086,10 +4092,7 @@ pub fn create_mission_workflow_with_clients(
                                         }
                                     }
 
-                                    let pr_title = format!(
-                                        "feat: [Dark Gravity] autonomous mission for issue #{}",
-                                        issue_number
-                                    );
+                                    let pr_title = format_agent_pr_title(issue_number);
                                     let pr_desc = format!(
                                         "Closes #{}\n\nAutomated delivery by Dark Gravity autonomous CA/CD factory.\nMission ID: `{}`{}",
                                         issue_number, mission_id, prov_pr_md
@@ -4219,6 +4222,29 @@ fn extract_delivery_artifacts(exec_out: &serde_json::Value) -> Vec<(String, Stri
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Builds a Conventional Commits message for agent-authored commits.
+///
+/// The subject is a plain `feat(mission): ...` line (no `[agent]` / `[Dark Gravity]`
+/// bracket prefixes) so changelog tooling can parse it. Agent authorship is carried by
+/// RFC-822 style git trailers (`Agent:`, `Mission-Id:`) instead of the subject.
+fn format_agent_commit_message(
+    summary: &str,
+    mission_id: &str,
+    closes_issue: Option<u64>,
+) -> String {
+    let mut msg =
+        format!("feat(mission): {summary}\n\nAgent: dark-gravity\nMission-Id: {mission_id}");
+    if let Some(issue) = closes_issue {
+        msg.push_str(&format!("\nCloses #{issue}"));
+    }
+    msg
+}
+
+/// Builds the Conventional Commits title used for agent-authored PRs / MRs.
+fn format_agent_pr_title(issue_number: u64) -> String {
+    format!("feat(mission): resolve issue #{issue_number}")
 }
 
 fn is_real_code_artifact(path: &str) -> bool {
@@ -4697,5 +4723,26 @@ mod tests {
         assert!(ev_md.contains("**Causal Edges**: `4`"));
         assert!(pr_md.contains("`dag_continuous`: `true`"));
         assert!(pr_md.contains("`edge_count`: `4`"));
+    }
+
+    #[test]
+    fn test_format_agent_commit_and_pr_title() {
+        let msg = format_agent_commit_message("deliver src/lib.rs", "mission-42", None);
+        let first_line = msg.lines().next().unwrap();
+        assert_eq!(first_line, "feat(mission): deliver src/lib.rs");
+        assert!(!msg.contains("[agent]"));
+        assert!(!msg.contains("[Dark Gravity]"));
+        assert!(msg.contains("\n\nAgent: dark-gravity\nMission-Id: mission-42"));
+        assert!(!msg.contains("Closes #"));
+
+        let msg_closes =
+            format_agent_commit_message("deliver autonomous mission artifacts", "m-9", Some(123));
+        assert!(msg_closes.starts_with("feat(mission): deliver autonomous mission artifacts\n\n"));
+        assert!(msg_closes.ends_with("Agent: dark-gravity\nMission-Id: m-9\nCloses #123"));
+
+        let pr_title = format_agent_pr_title(123);
+        assert_eq!(pr_title, "feat(mission): resolve issue #123");
+        assert!(!pr_title.contains("[agent]"));
+        assert!(!pr_title.contains("[Dark Gravity]"));
     }
 }
