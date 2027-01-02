@@ -1,0 +1,63 @@
+name: Notify Portal SSOT Sync
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "Cargo.toml"
+      - "docs/audit/**"
+      - "evidence/**"
+      - "wiki/architecture/decisions/**"
+  release:
+    types:
+      - published
+  workflow_dispatch:
+
+concurrency:
+  group: notify-portal-ssot
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch-portal-sync:
+    name: Dispatch repository_dispatch to lgcorzo.github.io
+    runs-on: ubuntu-latest
+    steps:
+      - name: Mint GitHub App token (optional)
+        id: app_token
+        if: ${{ vars.ANTIGRAVITY_APP_ID != '' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.ANTIGRAVITY_APP_ID }}
+          private-key: ${{ secrets.ANTIGRAVITY_APP_PRIVATE_KEY }}
+          owner: lgcorzo
+          repositories: lgcorzo.github.io
+
+      - name: Trigger portal SSOT sync
+        env:
+          DISPATCH_TOKEN: ${{ steps.app_token.outputs.token || secrets.PORTAL_DISPATCH_TOKEN }}
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_REF: ${{ github.ref }}
+          SOURCE_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [ -z "$DISPATCH_TOKEN" ]; then
+            echo "Skipping portal SSOT dispatch: configure ANTIGRAVITY_APP_ID/ANTIGRAVITY_APP_PRIVATE_KEY or PORTAL_DISPATCH_TOKEN to enable cross-repo sync."
+            exit 0
+          fi
+          PAYLOAD="$(jq -n \
+            --arg source_repo "$SOURCE_REPO" \
+            --arg ref "$SOURCE_REF" \
+            --arg sha "$SOURCE_SHA" \
+            --arg event_name "$EVENT_NAME" \
+            '{event_type: "factory-release", client_payload: {source_repo: $source_repo, ref: $ref, sha: $sha, event_name: $event_name}}')"
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer ${DISPATCH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/lgcorzo/lgcorzo.github.io/dispatches" \
+            -d "$PAYLOAD"
+          echo "Dispatched factory-release event to lgcorzo/lgcorzo.github.io."
