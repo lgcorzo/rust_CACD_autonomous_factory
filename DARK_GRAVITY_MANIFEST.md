@@ -24,7 +24,7 @@ Dark Gravity (**Autonomous Portfolio Engineering**) is a Kubernetes-native **Aut
 ## Global Architecture Spine
 1. **WHAT (SDD Contract)**: `spec-kit` (`constitution.md` -> `spec.md` -> `plan.md` -> `tasks.md`).
 2. **Bridge**: `speckit-superpowers-bridge` enforces boundary guards and `.specify/superpowers-handoff.json`.
-3. **HOW (Execution)**: `RustantAgent` & `ZeroClawAgent` execute **5 Hatchet durable steps** (`rustant-plan`, `zeroclaw-execute`, `zeroclaw-validate`, `rustant-review`, `factory-deliver`) post-Kafka `mission-ingestion`.
+3. **HOW (Execution)**: `RustantAgent` & `ZeroClawAgent` execute **5 Hatchet durable steps** (`rustant-plan`, `zeroclaw-execute`, `zeroclaw-validate`, `rustant-review`, `factory-deliver`) post-Kafka `mission-input`.
 4. **Governance**: `FR-008`/`CTRL-02` gVisor live exit remains `TESTED` until `AUD-010` closes; **Vertex 4 HITL** forbids autonomous merges to `main`; **no third-party compliance certification is claimed**.
 
 ## Active Research Questions
